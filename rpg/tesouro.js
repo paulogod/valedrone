@@ -156,7 +156,8 @@ function tesouroHtml(t) {
       <li>🪙 ${moedasTexto(t.moedas)}</li>
       ${objetos}${itens}
     </ul>
-    <p class="tes-total">Valor em moedas e objetos: <strong>${t.total.toLocaleString('pt-BR')} PO</strong>${t.itens.length ? ' + item mágico' : ''}</p>`;
+    <p class="tes-total">Valor em moedas e objetos: <strong>${t.total.toLocaleString('pt-BR')} PO</strong>${t.itens.length ? ' + item mágico' : ''}</p>
+    <p class="fonte-livro" title="Dungeon Master's Guide">📖 Fonte: tabelas de tesouro e itens mágicos do Livro do Mestre (2024)</p>`;
 }
 
 /** Linha curta para a tabela de encontros */

@@ -32,7 +32,7 @@
        AO PUBLICAR UMA MUDANÇA: troque APP_VERSION. Ela é declarada só aqui;
        pdf-export.js a lê de window.APP_VERSION. -->
   <script>
-    var APP_VERSION = "20261113f";
+    var APP_VERSION = "20261127a";
     window.comVersao = function (arquivo) {
       var porHttp = location.protocol === "http:" || location.protocol === "https:";
       return porHttp ? arquivo + "?v=" + APP_VERSION : arquivo;
@@ -2235,7 +2235,7 @@
   <!-- SCRIPTS -->
   <script src="../config.js"></script>
   <script>
-    ["../js/google-drive.js", "data.js", "itens-magicos.js", "app.js", "bio-random.js", "pdf-export.js"].forEach(function (js) {
+    ["../js/google-drive.js", "data.js", "data-expansoes.js", "itens-magicos.js", "app.js", "bio-random.js", "pdf-export.js"].forEach(function (js) {
       document.write('<script src="' + comVersao(js) + '"><\/script>');
     });
   </script>

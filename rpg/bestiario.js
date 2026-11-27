@@ -271,7 +271,8 @@ function renderDetalhe() {
       ${secaoDoBloco('Ações', m.ac)}
       ${secaoDoBloco('Ações Bônus', m.ab)}
       ${secaoDoBloco('Reações', m.re)}
-      ${m.leu && (m.le || []).length ? `<h4 class="sb-secao">Ações Lendárias</h4><p>${esc(m.leu)}</p>${secaoDoBloco('', m.le).replace('<h4 class="sb-secao"></h4>', '')}` : secaoDoBloco('Ações Lendárias', m.le)}`
+      ${m.leu && (m.le || []).length ? `<h4 class="sb-secao">Ações Lendárias</h4><p>${esc(m.leu)}</p>${secaoDoBloco('', m.le).replace('<h4 class="sb-secao"></h4>', '')}` : secaoDoBloco('Ações Lendárias', m.le)}
+      <p class="fonte-livro" title="Monster Manual">📖 Fonte: Manual dos Monstros (2025)${m.origem === 'mm' ? '' : ' — também no SRD 5.2'}</p>`
     : `${atributos}
       ${linha('Habitat', habitatTexto(m.hab))}
       ${linha('Tesouro', (m.tes || []).map(t => TES_TEMAS[t] || t).join(', '))}

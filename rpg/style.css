@@ -707,3 +707,6 @@ th[aria-sort="ascending"] .th-ordem, th[aria-sort="descending"] .th-ordem { colo
 @media (max-width: 720px) {
   .mesa-online-grid { grid-template-columns: 1fr; }
 }
+
+/* Fonte (livro) no fim de blocos e tesouros */
+.fonte-livro { margin: 0.5rem 0 0; font-size: 0.75rem; font-style: italic; color: #94a3b8; }

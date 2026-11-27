@@ -418,6 +418,78 @@ function traitsDaEspecieNoNivel(speciesObj, nivelTotal) {
   return (speciesObj.traits || []).filter(t => !t.level || t.level <= nivelTotal);
 }
 
+/* ------------------------------------------------------------ FONTES
+ * Cada classe, subclasse, espécie, linhagem, antecedente, talento e magia
+ * tem `source` (id de DND5E_DATA.sources). A lista de fontes já vem na ordem
+ * dos menus: Livro do Jogador, Livro do Mestre, Manual dos Monstros e os
+ * lançamentos seguintes por data; o playtest (UA) fica por último.
+ */
+function fonteObj(id) {
+  return (DND5E_DATA.sources || []).find(s => s.id === (id || "phb24")) || null;
+}
+
+function ordemDaFonte(id) {
+  const i = (DND5E_DATA.sources || []).findIndex(s => s.id === (id || "phb24"));
+  return i < 0 ? 999 : i;
+}
+
+/** "Livro do Jogador (2024)", "Arcanos Libertos (set/2026)"... */
+function nomeDaFonte(id) {
+  const f = fonteObj(id);
+  if (!f) return "";
+  return `${f.name} (${f.data})${f.playtest ? " — material de playtest" : ""}`;
+}
+
+/** Linha "Fonte: ..." que fecha o texto do "i". */
+function fonteHtml(obj, padrao) {
+  const id = (obj && obj.source) || padrao || "phb24";
+  const f = fonteObj(id);
+  if (!f) return "";
+  const titulo = f.en && f.en !== f.name ? ` title="${f.en}"` : "";
+  return `<p class="fonte-livro"${titulo}><i class="fa-solid fa-book"></i> Fonte: ${nomeDaFonte(id)}${obj && obj.page ? `, p. ${obj.page}` : ""}</p>`;
+}
+
+/**
+ * Preenche um <select> agrupando as opções por livro (<optgroup>), na ordem
+ * das fontes. `rotulo(item)` dá o texto; `primeiro` são opções soltas no topo.
+ */
+function preencherSelectPorFonte(select, itens, rotulo, primeiro) {
+  if (!select) return;
+  select.innerHTML = primeiro || "";
+  const grupos = new Map();
+  itens.forEach(item => {
+    const id = item.source || "phb24";
+    if (!grupos.has(id)) grupos.set(id, []);
+    grupos.get(id).push(item);
+  });
+  [...grupos.keys()].sort((a, b) => ordemDaFonte(a) - ordemDaFonte(b)).forEach(id => {
+    const og = document.createElement("optgroup");
+    og.label = nomeDaFonte(id) || id;
+    grupos.get(id).forEach(item => {
+      const opt = document.createElement("option");
+      opt.value = item.id;
+      opt.textContent = rotulo(item);
+      og.appendChild(opt);
+    });
+    select.appendChild(og);
+  });
+}
+
+/** Mesmo agrupamento, em HTML, para os seletores montados por template. */
+function opcoesPorFonteHtml(itens, selecionado, rotulo) {
+  const grupos = new Map();
+  itens.forEach(item => {
+    const id = item.source || "phb24";
+    if (!grupos.has(id)) grupos.set(id, []);
+    grupos.get(id).push(item);
+  });
+  const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  return [...grupos.keys()].sort((a, b) => ordemDaFonte(a) - ordemDaFonte(b)).map(id =>
+    `<optgroup label="${esc(nomeDaFonte(id) || id)}">${grupos.get(id).map(item =>
+      `<option value="${item.id}"${item.id === selecionado ? " selected" : ""}>${esc(rotulo(item))}</option>`).join("")}</optgroup>`
+  ).join("");
+}
+
 /**
  * Inicializa a interface e preenche os seletores básicos
  */
@@ -427,20 +499,11 @@ function initUI() {
   const selectClass1 = document.getElementById("selectClass1");
   const selectMulticlass = document.getElementById("selectMulticlass");
   
-  selectClass1.innerHTML = '<option value="none">— Selecione a Classe —</option>';
-  selectMulticlass.innerHTML = '<option value="none">Nenhuma (Classe Pura)</option>';
-  
-  DND5E_DATA.classes.forEach(cls => {
-    const opt1 = document.createElement("option");
-    opt1.value = cls.id;
-    opt1.textContent = cls.name;
-    selectClass1.appendChild(opt1);
-
-    const opt2 = document.createElement("option");
-    opt2.value = cls.id;
-    opt2.textContent = cls.name;
-    selectMulticlass.appendChild(opt2);
-  });
+  // A personalizada fica no topo, fora dos grupos de livro
+  const classes = DND5E_DATA.classes.filter(c => !c.isCustom);
+  const classesCustom = DND5E_DATA.classes.filter(c => c.isCustom).map(c => `<option value="${c.id}">${c.name}</option>`).join("");
+  preencherSelectPorFonte(selectClass1, classes, c => c.name, '<option value="none">— Selecione a Classe —</option>' + classesCustom);
+  preencherSelectPorFonte(selectMulticlass, classes, c => c.name, '<option value="none">Nenhuma (Classe Pura)</option>' + classesCustom);
 
   // Preencher níveis (1 a 20)
   const selectLevel1 = document.getElementById("selectLevel1");
@@ -462,23 +525,17 @@ function initUI() {
 
   // Preencher Espécies
   const selectSpecies = document.getElementById("selectSpecies");
-  selectSpecies.innerHTML = '<option value="none">— Selecione a Espécie —</option>';
-  DND5E_DATA.species.forEach(spc => {
-    const opt = document.createElement("option");
-    opt.value = spc.id;
-    opt.textContent = spc.name;
-    selectSpecies.appendChild(opt);
-  });
+  preencherSelectPorFonte(selectSpecies, DND5E_DATA.species.filter(s => !s.isCustom), s => s.name,
+    '<option value="none">— Selecione a Espécie —</option>'
+      + DND5E_DATA.species.filter(s => s.isCustom).map(s => `<option value="${s.id}">${s.name}</option>`).join(""));
 
-  // Preencher Antecedentes
+  // Preencher Antecedentes: o personalizado fica no topo, fora dos grupos de livro
   const selectBackground = document.getElementById("selectBackground");
-  selectBackground.innerHTML = '<option value="none">— Selecione o Antecedente —</option>';
-  DND5E_DATA.backgrounds.forEach(bg => {
-    const opt = document.createElement("option");
-    opt.value = bg.id;
-    opt.textContent = bg.isCustom ? `⭐ ${getBackgroundLabel(bg)}` : `${bg.name} (${bg.featName})`;
-    selectBackground.appendChild(opt);
-  });
+  const bgCustom = DND5E_DATA.backgrounds.filter(bg => bg.isCustom);
+  preencherSelectPorFonte(selectBackground, DND5E_DATA.backgrounds.filter(bg => !bg.isCustom),
+    bg => `${bg.name} (${bg.featName})`,
+    '<option value="none">— Selecione o Antecedente —</option>'
+      + bgCustom.map(bg => `<option value="${bg.id}">⭐ ${getBackgroundLabel(bg)}</option>`).join(""));
 
   // Preencher seletores do Antecedente Customizado
   const selectCustomBgFeat = document.getElementById("selectCustomBgFeat");
@@ -486,13 +543,7 @@ function initUI() {
   const selectCustomBgSkill2 = document.getElementById("selectCustomBgSkill2");
 
   if (selectCustomBgFeat) {
-    selectCustomBgFeat.innerHTML = "";
-    DND5E_DATA.feats.filter(f => f.type === "origin").forEach(f => {
-      const opt = document.createElement("option");
-      opt.value = f.id;
-      opt.textContent = f.name;
-      selectCustomBgFeat.appendChild(opt);
-    });
+    preencherSelectPorFonte(selectCustomBgFeat, DND5E_DATA.feats.filter(f => f.type === "origin"), f => f.name, "");
   }
 
   if (selectCustomBgSkill1 && selectCustomBgSkill2) {
@@ -775,9 +826,13 @@ function renderBackgroundChoices() {
   }
 
   if (bgObj.featChoice) {
-    const opcoes = DND5E_DATA.feats.filter(f => f.type === "origin")
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map(f => `<option value="${f.id}"${character.backgroundFeat === f.id ? " selected" : ""}>${f.name}</option>`).join("");
+    // `featOptions` restringe a escolha (ex.: "Sobrevivente ou um Dom Sombrio");
+    // sem ela, vale qualquer talento de Origem.
+    const lista = bgObj.featOptions
+      ? DND5E_DATA.feats.filter(f => bgObj.featOptions.includes(f.id))
+      : DND5E_DATA.feats.filter(f => f.type === "origin");
+    const opcoes = opcoesPorFonteHtml(lista.slice().sort((a, b) => a.name.localeCompare(b.name)),
+      character.backgroundFeat, f => f.name);
     campos.push(`
       <label class="feat-choice-field">
         <span class="feat-choice-label">Talento de Origem</span>
@@ -889,6 +944,7 @@ function subclassDescHtml(sub, nivel) {
         <summary><span class="sub-feat-nivel">Nv ${f.level}</span> <strong>${f.name}</strong>${chegou ? "" : " <em>(ainda não)</em>"}
           <span class="sub-feat-resumo">${f.resumo || ""}</span></summary>
         ${formatarTextoDeRegras(f.desc)}
+        ${fonteHtml(sub)}
       </details>`;
   }).join("");
   const jaTem = (sub.features || []).filter(f => f.level <= nivel).length;
@@ -898,6 +954,7 @@ function subclassDescHtml(sub, nivel) {
     + `<p class="feat-info-resumo">${sub.desc}</p>`
     + (sub.about ? formatarTextoDeRegras(sub.about) : "")
     + subclassSpellsHtml(sub, nivel) + landSpellsHtml(sub, nivel)
+    + fonteHtml(sub)
     + (caracteristicas ? blocoHtml({
         id: `subclasse-${sub.id}`,
         titulo: "Características da subclasse",
@@ -938,6 +995,7 @@ function renderClassFeaturesPanel() {
                 <span class="sub-feat-resumo">${resumo}</span></summary>
               ${texto ? formatarTextoDeRegras(texto)
                       : `<p>${resumo || "Característica da classe personalizada."}</p>`}
+              ${classObj.isCustom ? "" : fonteHtml(classObj)}
             </details>`);
         });
       }
@@ -984,12 +1042,7 @@ function preencherSubclasse(slot) {
   }
 
   select.disabled = false;
-  classObj.subclasses.forEach(sub => {
-    const opt = document.createElement("option");
-    opt.value = sub.id;
-    opt.textContent = sub.name;
-    select.appendChild(opt);
-  });
+  preencherSelectPorFonte(select, classObj.subclasses, sub => sub.name, "");
   if (!character[chave] || character[chave] === "none" || !classObj.subclasses.find(s => s.id === character[chave])) {
     character[chave] = classObj.subclasses[0].id;
   }
@@ -1789,16 +1842,12 @@ function renderHumanOriginFeat() {
   select.appendChild(vazio);
 
   const doAntecedente = getOriginFeatId();
-  originFeats.forEach(f => {
-    const opt = document.createElement("option");
-    opt.value = f.id;
-    // O antecedente já concede um: repetir o mesmo talento não dobra nada,
-    // então ele fica marcado para o jogador não gastar a escolha à toa.
-    opt.textContent = f.id === doAntecedente
-      ? `${f.name} — já vem do antecedente`
-      : f.name;
-    select.appendChild(opt);
-  });
+  // O antecedente já concede um: repetir o mesmo talento não dobra nada,
+  // então ele fica marcado para o jogador não gastar a escolha à toa.
+  const primeiraOpcao = select.querySelector('option[value="none"]');
+  preencherSelectPorFonte(select, originFeats,
+    f => f.id === doAntecedente ? `${f.name} — já vem do antecedente` : f.name,
+    primeiraOpcao ? primeiraOpcao.outerHTML : "");
 
   select.value = character.humanOriginFeat || "none";
 
@@ -2120,6 +2169,7 @@ function renderSpeciesBackgroundSummary() {
          <summary><strong>${t.name.split(" (")[0]}</strong>
            <span class="sub-feat-resumo">${t.desc}</span></summary>
          ${formatarTextoDeRegras(t.full)}
+         ${fonteHtml(speciesObj)}
        </details>`
     : `<p><strong>${t.name}:</strong> ${t.desc}</p>`).join("");
 
@@ -2142,8 +2192,10 @@ function renderSpeciesBackgroundSummary() {
              <summary><strong>${speciesObj.lineageLabel || "Linhagem"}: ${linObj.name}</strong>
                <span class="sub-feat-resumo">${linObj.desc}</span></summary>
              ${formatarTextoDeRegras(linObj.full)}
+             ${fonteHtml(linObj, speciesObj.source)}
            </details>`
-        : `<p><strong>${speciesObj.lineageLabel || "Linhagem"} (${linObj.name}):</strong> ${linObj.desc}</p>`;
+        : `<p><strong>${speciesObj.lineageLabel || "Linhagem"} (${linObj.name}):</strong> ${linObj.desc}</p>
+           ${linObj.source && linObj.source !== speciesObj.source ? fonteHtml(linObj) : ""}`;
     }
   }
 
@@ -2187,8 +2239,20 @@ function renderSpeciesBackgroundSummary() {
   container.innerHTML = `
     <h4><i class="fa-solid fa-dna"></i> Traços da Espécie (${speciesObj.name})</h4>
     <div class="especie-tracos">${traitsHtml}</div>
+    ${speciesObj.isCustom ? "" : fonteHtml(speciesObj)}
     <h4><i class="fa-solid fa-scroll"></i> Antecedente (${getBackgroundLabel(bgObj)}) • Talento de Origem: ${featName}</h4>
     ${formatarTextoDeRegras(featDesc)}
+    ${(() => {
+      // Fonte do talento e do antecedente; quando são o mesmo livro, uma linha só.
+      const featObj = bgObj.isCustom
+        ? DND5E_DATA.feats.find(f => f.id === character.customBg.feat)
+        : getOriginFeatObj();
+      const doBg = bgObj.source || "phb24";
+      const doFeat = featObj ? (featObj.source || "phb24") : doBg;
+      return doFeat === doBg
+        ? fonteHtml(bgObj)
+        : fonteHtml(featObj).replace("Fonte:", "Fonte do talento:") + fonteHtml(bgObj).replace("Fonte:", "Fonte do antecedente:");
+    })()}
     <p style="margin-top: 0.3rem; font-size: 0.8rem; color: #94a3b8;">
       <strong>Perícias:</strong> ${skillsDesc} | 
       <strong>Ferramentas:</strong> ${toolsDesc}
@@ -2425,6 +2489,8 @@ function getLimitedUses() {
                : (c.limitedUse ? [c.limitedUse] : []);
 
     usos.forEach(u => {
+      // Característica que só chega mais tarde (Lampejo de Genialidade no 7º)
+      if (u.level && nivel < u.level) return;
       // Inspiração de Bardo e afins não têm tabela por nível: são "tantos
       // quanto o seu modificador", e mudam quando o atributo muda.
       const max = u.perAbilityMod
@@ -4245,10 +4311,8 @@ function updateFeatsList() {
         <div class="feat-choice-title"><i class="fa-solid fa-award"></i> Escolha o talento extra</div>
         <select class="form-control" id="selectHumanOriginFeatStep3">
           <option value="none">— Escolha o talento extra —</option>
-          ${originFeats.map(f => `
-            <option value="${f.id}"${f.id === (character.humanOriginFeat || "none") ? " selected" : ""}>
-              ${f.id === getOriginFeatId() ? `${f.name} — já vem do antecedente` : f.name}
-            </option>`).join("")}
+          ${opcoesPorFonteHtml(originFeats, character.humanOriginFeat || "none",
+            f => f.id === getOriginFeatId() ? `${f.name} — já vem do antecedente` : f.name)}
         </select>
       </div>
       ${humanFeat ? `
@@ -4300,7 +4364,7 @@ function updateFeatsList() {
       <div class="origem-extra-linha">
         <select class="form-control" id="selectExtraOriginFeat" aria-label="Talento de origem a adicionar">
           ${disponiveis.length
-            ? disponiveis.map(f => `<option value="${f.id}">${f.name}</option>`).join("")
+            ? opcoesPorFonteHtml(disponiveis, null, f => f.name)
             : '<option value="none">Todos os talentos de origem já estão na ficha</option>'}
         </select>
         <button type="button" class="btn btn-secondary btn-sm" id="btnAddExtraOriginFeat"
@@ -5723,6 +5787,7 @@ function renderInvocations() {
       <div class="feat-info-panel" data-invoc-panel="${inv.id}" hidden>
         ${formatarTextoDeRegras(inv.desc)}
         ${prereq ? `<p class="feat-info-meta"><strong>Pré-requisito:</strong> ${esc(prereq)}</p>` : ""}
+        ${fonteHtml(inv)}
       </div>
       ${caixas}
       ${meu && inv.repeatable && !bloqueio
@@ -6449,6 +6514,8 @@ function featTypeLabel(type) {
   if (type === "fighting_style") return "Estilo de Luta";
   if (type === "epic") return "Épico";
   if (type === "custom") return "Personalizado";
+  if (type === "dark_gift") return "Dom Sombrio";
+  if (type === "planar_pact") return "Pacto Planar";
   return "Geral";
 }
 
@@ -6568,6 +6635,7 @@ function buildFeatInfoHtml(f) {
     <p class="feat-info-meta"><strong>Tipo:</strong> ${featTypeLabel(f.type)}${f.prereq ? ` &nbsp;•&nbsp; <strong>Pré-requisito:</strong> ${f.prereq}` : ''}</p>
     ${completo ? `<p class="feat-info-resumo">${f.desc}</p><div class="feat-info-completo">${completo}</div>`
                : `<p>${f.desc}</p>`}
+    ${f.type === "custom" ? "" : fonteHtml(f)}
   `;
 }
 
@@ -7426,6 +7494,7 @@ function buildSpellInfoHtml(sp) {
       <div><span class="spell-info-label">Classes</span><span class="spell-info-value">${formatSpellClasses(sp)}</span></div>
     </div>
     <div class="spell-info-desc">${formatarTextoDeRegras(sp.desc)}</div>
+    ${sp.isCustom || sp.custom ? "" : fonteHtml(sp)}
     ${sp.bloco ? `<div class="spell-info-bloco">
       <h5 class="spell-info-bloco-titulo"><i class="fa-solid fa-paw"></i> Bloco de Estatísticas da Criatura</h5>
       ${formatarBlocoDeCriatura(sp.bloco)}
@@ -8599,7 +8668,7 @@ function linkAidedd(slug) {
 /** O "i" que abre o texto do item no AideDD */
 function botaoInfoDoItem(slug, nome) {
   const url = linkAidedd(slug);
-  return url ? `<a class="item-info-link" href="${url}" target="_blank" rel="noopener" title="Texto completo de ${escAttr(nome)} no AideDD (2024)" aria-label="Abrir ${escAttr(nome)} no AideDD">i</a>` : "";
+  return url ? `<a class="item-info-link" href="${url}" target="_blank" rel="noopener" title="Texto completo de ${escAttr(nome)} no AideDD (2024) · Fonte: Livro do Mestre (2024)" aria-label="Abrir ${escAttr(nome)} no AideDD">i</a>` : "";
 }
 
 /** Raridades que costumam aparecer até o nível (tabelas de tesouro do Guia do Mestre) */
@@ -10480,6 +10549,12 @@ function bindEvents() {
     // Escolhas do antecedente anterior não valem para o novo
     character.backgroundSkills = [];
     character.backgroundFeat = "none";
+    // Antecedente com lista própria ("Sobrevivente ou um Dom Sombrio") já
+    // começa no talento sugerido pelo livro; o jogador troca se quiser.
+    const novoBg = DND5E_DATA.backgrounds.find(b => b.id === character.background);
+    if (novoBg && novoBg.featChoice && novoBg.featOptions && novoBg.featOptions.includes(novoBg.feat)) {
+      character.backgroundFeat = novoBg.feat;
+    }
     initCustomBackgroundPanel();
     updateBackgroundBonusSelectors();
     renderBackgroundChoices();
@@ -11382,7 +11457,12 @@ function generateRandomCharacter() {
   character.backgroundSkills = [];
   character.backgroundFeat = "none";
   if (randBg.skillChoices) character.backgroundSkills = sortearVarios(randBg.skillChoices.list, randBg.skillChoices.count);
-  if (randBg.featChoice) character.backgroundFeat = (sortear(DND5E_DATA.feats.filter(f => f.type === "origin")) || {}).id || "none";
+  if (randBg.featChoice) {
+    const lista = randBg.featOptions
+      ? DND5E_DATA.feats.filter(f => randBg.featOptions.includes(f.id))
+      : DND5E_DATA.feats.filter(f => f.type === "origin");
+    character.backgroundFeat = (sortear(lista) || {}).id || "none";
+  }
 
   character.trainedSkills = randClass.skillChoices
     ? sortearVarios(randClass.skillChoices.list.filter(id => !(randBg.skills || []).includes(id)), randClass.skillChoices.count)

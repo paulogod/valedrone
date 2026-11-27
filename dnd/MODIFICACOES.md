@@ -1681,6 +1681,52 @@ qualquer antecedente futuro:
 
 ---
 
+## 9e. Rodada 12 — expansões oficiais, fontes e menus por livro
+
+**Data:** 27/11/2026. Notas para os jogadores: `NOVIDADES.md`.
+
+O conteúdo posterior ao Livro do Jogador fica num arquivo próprio,
+`data-expansoes.js`, carregado logo depois de `data.js` (em `/dnd` e `/rpg`).
+Ele não reescreve o `data.js`: acrescenta coisas a `DND5E_DATA`.
+
+| O quê | Onde |
+|---|---|
+| `DND5E_DATA.sources` | lista de livros, **já na ordem dos menus** (PHB, DMG, MM, lançamentos por data, UA por último). Campos: `id`, `name`, `en`, `data`, `playtest` |
+| `source` | id da fonte em classes, subclasses, espécies, linhagens, antecedentes, talentos, magias e invocações. O que já estava no `data.js` recebe `phb24`; o antecedente personalizado recebe `dmg24` |
+| `page` (opcional) | número da página; se existir, sai como "p. X" na linha da fonte |
+| `featOptions` | em antecedente com `featChoice`, restringe a lista de talentos (ex.: "Sobrevivente ou um Dom Sombrio") |
+| tipos de talento `dark_gift` e `planar_pact` | rótulos "Dom Sombrio" e "Pacto Planar" em `featTypeLabel()` |
+| `level` em `limitedUses` de classe | o uso só aparece a partir desse nível da classe |
+
+No `app.js`:
+
+- `fonteObj()`, `ordemDaFonte()`, `nomeDaFonte()` e `fonteHtml(obj, padrao)`: a
+  linha "Fonte: …" (`.fonte-livro`) que fecha cada texto do "i".
+- `preencherSelectPorFonte()` (DOM) e `opcoesPorFonteHtml()` (template): montam
+  `<optgroup>` por livro. Usados nos seletores de classe, multiclasse,
+  subclasse, espécie, antecedente e talento de origem (antecedente
+  personalizado, Humano Versátil, origem extra e escolha do antecedente). As
+  opções personalizadas (⭐) ficam no topo, fora dos grupos.
+- Trocar para um antecedente com `featOptions` já seleciona o talento sugerido
+  (`feat`). O personagem aleatório sorteia dentro de `featOptions`.
+
+Conteúdo: Artífice (6 subclasses, planos de Replicar Item Mágico como escolha
+`multi`, Modelo de Armadura como escolha `option`) e Psiônico UA9 (3
+subclasses, Disciplinas como escolha `multi`). O Artífice usa a tabela `half`,
+que no 2024 já dá 2 espaços no 1º nível. Também entraram 28 espécies, 6
+linhagens élficas, 60 antecedentes, 59 talentos e 12 magias novas. As listas de
+magias de Artífice e Psiônico entram acrescentando a classe em `classes` das
+magias existentes, buscadas pelo nome em inglês.
+
+No `/rpg`: o bloco do monstro (`bestiario.js`) e o tesouro (`tesouro.js`)
+terminam com a fonte (Manual dos Monstros / Livro do Mestre).
+
+Pendências: lista completa de magias do Psiônico (não está no texto disponível
+do UA9), números de página e as subclasses novas das classes do Livro do
+Jogador.
+
+---
+
 ## 10. Como o código da ficha funciona
 
 Toda a ficha vive no bloco marcado em `app.js` como
