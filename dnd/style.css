@@ -5185,3 +5185,37 @@ details[open] > summary .on-i { background: #60a5fa; color: #0f172a; }
 .fonte-livro i { margin-right: 0.25rem; color: #a78bfa; font-style: normal; }
 .sub-feat > .fonte-livro { margin-left: 2.9rem; }
 .especie-tracos .sub-feat > .fonte-livro { margin-left: 0; }
+
+/* Novidades: botão do topo e janela */
+.btn-novidades { position: relative; }
+.nov-selo {
+  margin-left: 0.3rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #111827;
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.nov-selo[hidden] { display: none; }
+.nov-data { margin: 0; font-size: 0.75rem; color: #a78bfa; font-weight: 600; }
+.nov-titulo { margin: 0.15rem 0 0.4rem; font-size: 1.1rem; color: #f3e8ff; }
+.nov-intro { margin: 0 0 0.75rem; font-size: 0.85rem; color: #cbd5e1; }
+.nov-secao { margin: 0 0 0.85rem; }
+.nov-secao h4 { margin: 0 0 0.35rem; font-size: 0.92rem; color: #e9d5ff; }
+.nov-secao h4 i { color: #a78bfa; margin-right: 0.25rem; }
+.nov-fonte { font-size: 0.72rem; font-weight: 400; font-style: italic; color: #94a3b8; }
+.nov-secao ul { margin: 0; padding-left: 1.1rem; }
+.nov-secao li { font-size: 0.82rem; color: #cbd5e1; line-height: 1.45; margin-bottom: 0.2rem; }
+.nov-aviso {
+  margin: 0 0 0.4rem;
+  padding: 0.45rem 0.6rem;
+  border-left: 3px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.08);
+  font-size: 0.8rem;
+  color: #fcd34d;
+}
+.nov-nota { margin: 0.5rem 0 0; font-size: 0.78rem; font-style: italic; color: #94a3b8; }
+.nov-sep { border: 0; border-top: 1px solid rgba(255, 255, 255, 0.08); margin: 1rem 0; }

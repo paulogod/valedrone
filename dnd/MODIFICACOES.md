@@ -1721,6 +1721,12 @@ magias existentes, buscadas pelo nome em inglês.
 No `/rpg`: o bloco do monstro (`bestiario.js`) e o tesouro (`tesouro.js`)
 terminam com a fonte (Manual dos Monstros / Livro do Mestre).
 
+Botão **Novidades** (topo do criador): `novidades.js`, carregado por último. Ele
+guarda o texto das atualizações (lista `NOVIDADES`, a mais recente primeiro),
+cria a janela e mostra o selo "novo" até a pessoa abrir a versão mais recente
+(`localStorage`, chave `vd_novidades_vista`). Para a próxima atualização, basta
+acrescentar uma entrada no topo da lista com um `id` novo.
+
 Pendências: lista completa de magias do Psiônico (não está no texto disponível
 do UA9), números de página e as subclasses novas das classes do Livro do
 Jogador.

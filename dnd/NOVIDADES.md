@@ -1,5 +1,7 @@
 # Novidades — Criador de Fichas D&D 5.5 (2024)
 
+No site, este texto abre pelo botão **Novidades** no topo do criador (`novidades.js`).
+
 ## Atualização de 27/11/2026 — Novas classes, espécies e antecedentes
 
 Esta atualização traz o conteúdo **oficial** lançado depois do Livro do Jogador,

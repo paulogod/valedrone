@@ -32,7 +32,7 @@
        AO PUBLICAR UMA MUDANÇA: troque APP_VERSION. Ela é declarada só aqui;
        pdf-export.js a lê de window.APP_VERSION. -->
   <script>
-    var APP_VERSION = "20261127a";
+    var APP_VERSION = "20261127b";
     window.comVersao = function (arquivo) {
       var porHttp = location.protocol === "http:" || location.protocol === "https:";
       return porHttp ? arquivo + "?v=" + APP_VERSION : arquivo;
@@ -96,6 +96,9 @@
         <a href="https://valedrone.com.br/rpg" class="btn btn-secondary btn-sm" title="Ir para o RPG Master App">
           <i class="fa-solid fa-ship"></i> RPG Master
         </a>
+        <button type="button" class="btn btn-secondary btn-sm btn-novidades" id="btnNovidades" title="O que mudou nas últimas atualizações">
+          <i class="fa-solid fa-gift"></i> Novidades <span class="nov-selo" hidden>novo</span>
+        </button>
       </div>
     </header>
 
@@ -2235,7 +2238,7 @@
   <!-- SCRIPTS -->
   <script src="../config.js"></script>
   <script>
-    ["../js/google-drive.js", "data.js", "data-expansoes.js", "itens-magicos.js", "app.js", "bio-random.js", "pdf-export.js"].forEach(function (js) {
+    ["../js/google-drive.js", "data.js", "data-expansoes.js", "itens-magicos.js", "app.js", "bio-random.js", "pdf-export.js", "novidades.js"].forEach(function (js) {
       document.write('<script src="' + comVersao(js) + '"><\/script>');
     });
   </script>
