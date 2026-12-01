@@ -11,6 +11,31 @@
 
   const NOVIDADES = [
     {
+      id: "2026-12-01",
+      data: "01/12/2026",
+      titulo: "Classe, espécie e antecedente mais fáceis de ver",
+      intro: "Ver tudo de uma escolha antes de decidir, e uma Ficha Online com o que se usa na mesa logo no topo.",
+      secoes: [
+        { icone: "fa-id-card", titulo: "O que vai para a ficha, na hora", itens: [
+          "Logo abaixo de Classe, Espécie e Antecedente (Passo 1) aparece um cartão com o que a escolha dá: dado de vida, salvaguardas, armaduras, armas e perícias da classe; tamanho, deslocamento, visão no escuro e traços da espécie; atributos, talento de origem, perícias, ferramenta e equipamento do antecedente.",
+          "O cartão da classe mostra as características que você já tem no seu nível."
+        ] },
+        { icone: "fa-book-open", titulo: "Botão \"Ver completa\"", itens: [
+          "Abre uma janela com o item inteiro: as características da classe do nível 1 ao 20 (com o seu nível destacado) e todas as subclasses; os traços e as linhagens da espécie; o talento do antecedente com o texto do livro.",
+          "Do lado fica a lista das outras opções, separadas por livro e com busca, para comparar e trocar pelo botão \"Escolher\".",
+          "Os textos começam fechados, só com o resumo; \"Abrir todos os textos\" abre tudo de uma vez.",
+          "No celular, a lista vira uma faixa que desliza para o lado."
+        ] },
+        { icone: "fa-dragon", titulo: "Ficha Online mais direta", itens: [
+          "Vida, CA, Iniciativa, Deslocamento, as 6 salvaguardas e os ataques ficam juntos no topo, sem repetir em outro bloco.",
+          "As salvaguardas agora têm nome na tela; um clique rola.",
+          "A lista das 15 condições fica recolhida e abre sozinha quando alguma está ativa.",
+          "Nova ordem: Combate, Ataques, Atributos e o resto; Identidade foi para o fim.",
+          "Personagem sem espaços de magia (Guerreiro, Ladino, Bárbaro…) não vê mais as linhas \"sem espaços neste nível\"."
+        ] }
+      ]
+    },
+    {
       id: "2026-11-27",
       data: "27/11/2026",
       titulo: "Novas classes, espécies e antecedentes",

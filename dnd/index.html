@@ -32,7 +32,7 @@
        AO PUBLICAR UMA MUDANÇA: troque APP_VERSION. Ela é declarada só aqui;
        pdf-export.js a lê de window.APP_VERSION. -->
   <script>
-    var APP_VERSION = "20261127b";
+    var APP_VERSION = "20261201a";
     window.comVersao = function (arquivo) {
       var porHttp = location.protocol === "http:" || location.protocol === "https:";
       return porHttp ? arquivo + "?v=" + APP_VERSION : arquivo;
@@ -1454,14 +1454,14 @@
            então o que muda aqui muda lá, no PDF e no salvamento. -->
       <section class="online-panel" id="onlinePanel">
         <nav class="on-nav" id="onlineNav" aria-label="Seções da ficha online">
-          <a href="#onIdentidade">Identidade</a>
           <a href="#onCombate">Combate</a>
-          <a href="#onAtributos">Atributos</a>
           <a href="#onAtaques">Ataques</a>
+          <a href="#onAtributos">Atributos</a>
           <a href="#onHabilidades">Habilidades</a>
           <a href="#onMagias" id="onNavMagias">Magias</a>
           <a href="#onProficiencias">Proficiências</a>
           <a href="#onEquipamento">Equipamento</a>
+          <a href="#onIdentidade">Identidade</a>
           <a href="#onPersonagem">Personagem</a>
         </nav>
 
@@ -1504,15 +1504,15 @@
 
                 <!-- Condições: escolher e adicionar, com as ativas logo abaixo.
                      Ficam aqui em cima porque mudam rolagem e movimento. -->
-                <div class="cond-bloco">
-                  <div class="cond-cabeca">
-                    <span>Condições</span>
+                <details class="cond-bloco" id="conditionsBloco">
+                  <summary class="cond-cabeca">
+                    <span><i class="fa-solid fa-chevron-right cond-seta"></i> Condições</span>
                     <span class="cond-resumo" id="conditionsResumo">nenhuma ativa</span>
-                  </div>
+                  </summary>
                   <!-- Um clique na etiqueta liga ou desliga; o "i" abre o texto do livro. -->
                   <div class="cond-lista" id="conditionsList"></div>
                   <div class="cond-detalhe" id="conditionsDetalhe" hidden></div>
-                </div>
+                </details>
 
                 <div class="hp-tracker-dados" id="hpTrackerDados"></div>
                 <div class="hp-tracker-rodape">
@@ -1566,37 +1566,15 @@
               <div id="onModoCombateCorpo"></div>
             </div>
 
-            <div class="on-card" id="onIdentidade">
-              <h3 class="on-titulo"><i class="fa-solid fa-id-card"></i> Identidade</h3>
-              <div class="on-campos">
-                <label class="on-campo on-largo"><span>Nome do Personagem</span><input type="text" class="form-control" data-proxy="sheetCharName"></label>
-                <label class="on-campo"><span>Jogador</span><input type="text" class="form-control" data-proxy="sheetPlayerNameDisplay"></label>
-                <label class="on-campo"><span>Classe</span><input type="text" class="form-control" data-proxy="sheetClassName"></label>
-                <label class="on-campo on-curto"><span>Nível</span><input type="text" class="form-control" data-proxy="sheetLevel"></label>
-                <label class="on-campo"><span>Subclasse</span><input type="text" class="form-control" data-proxy="sheetSubclass"></label>
-                <label class="on-campo"><span>Espécie</span><input type="text" class="form-control" data-proxy="sheetSpecies"></label>
-                <label class="on-campo"><span>Origem</span><input type="text" class="form-control" data-proxy="sheetOrigin"></label>
-                <label class="on-campo on-curto"><span>EXP</span><input type="text" class="form-control" data-proxy="sheetXP" inputmode="numeric"></label>
-                <label class="on-campo"><span>Alinhamento</span><input type="text" class="form-control" data-proxy="sheetAlignment"></label>
-              </div>
-              <p class="on-dica">Classe, espécie e origem de verdade mudam no Assistente; aqui você troca só o texto que sai na ficha.</p>
-            </div>
-
             <div class="on-card" id="onCombate">
+              <!-- CA, Iniciativa, Deslocamento, PV e Dados de Vida ficam só na
+                   coluna de jogo (ao lado): aqui repetiam os mesmos números. -->
               <h3 class="on-titulo"><i class="fa-solid fa-shield-halved"></i> Combate</h3>
-              <div class="on-stats">
-                <label class="on-stat"><input type="text" data-proxy="sheetAC"><span>CA</span>
-                  <small class="on-check"><input type="checkbox" data-proxy="sheetShieldCheck"> Escudo</small></label>
-                <label class="on-stat"><input type="text" data-proxy="sheetInitiative"><span>Iniciativa</span>
-                  <button type="button" class="on-mini" data-on-roll-campo="sheetInitiative" data-on-roll-nome="Iniciativa" title="Rolar Iniciativa"><i class="fa-solid fa-dice-d20"></i></button></label>
-                <label class="on-stat"><input type="text" data-proxy="sheetSpeed"><span>Deslocamento</span></label>
-                <label class="on-stat"><input type="text" data-proxy="sheetSize"><span>Tamanho</span></label>
-                <label class="on-stat"><input type="text" data-proxy="sheetPassivePerception"><span>Percepção Passiva</span></label>
+              <div class="on-stats on-stats-extra">
                 <label class="on-stat"><input type="text" data-proxy="sheetPB"><span>Bônus de Prof.</span></label>
-                <label class="on-stat"><input type="number" data-proxy="sheetHpMax" min="0"><span>PV Máximo</span></label>
-                <div class="on-stat on-stat-dv">
-                  <div><input type="text" data-proxy="sheetHitDiceSpent" title="Dados de Vida gastos"><b>/</b><input type="text" data-proxy="sheetHitDiceMax" title="Dados de Vida máximos"></div>
-                  <span>Dados de Vida (gasto / máx)</span></div>
+                <label class="on-stat"><input type="text" data-proxy="sheetPassivePerception"><span>Percepção Passiva</span></label>
+                <label class="on-stat"><input type="text" data-proxy="sheetSize"><span>Tamanho</span></label>
+                <label class="on-stat on-stat-escudo"><span class="on-check"><input type="checkbox" data-proxy="sheetShieldCheck"> Escudo</span><span>Usando escudo</span></label>
               </div>
               <div class="on-linha">
                 <button type="button" class="on-inspiracao" id="onInspiracao" title="Ganhar ou gastar Inspiração Heroica"><i class="fa-solid fa-star"></i> Inspiração Heroica</button>
@@ -1609,16 +1587,16 @@
               </div>
             </div>
 
-            <div class="on-card" id="onAtributos">
-              <h3 class="on-titulo"><i class="fa-solid fa-dumbbell"></i> Atributos, Salvaguardas & Perícias</h3>
-              <p class="on-dica">Clique no nome para rolar. A bolinha marca proficiência (perícia: nenhuma → proficiente → especialista).</p>
-              <div class="on-atributos" id="onAtributosCorpo"></div>
-            </div>
-
             <div class="on-card" id="onAtaques">
               <h3 class="on-titulo"><i class="fa-solid fa-khanda"></i> Armas & Magias de Ataque
                 <button type="button" class="on-mini" id="onAddAtaque" title="Adicionar linha de ataque"><i class="fa-solid fa-plus"></i></button></h3>
               <div id="onAtaquesCorpo"></div>
+            </div>
+
+            <div class="on-card" id="onAtributos">
+              <h3 class="on-titulo"><i class="fa-solid fa-dumbbell"></i> Atributos, Salvaguardas & Perícias</h3>
+              <p class="on-dica">Clique no nome para rolar. A bolinha marca proficiência (perícia: nenhuma → proficiente → especialista).</p>
+              <div class="on-atributos" id="onAtributosCorpo"></div>
             </div>
 
             <div class="on-card" id="onHabilidades">
@@ -1682,6 +1660,22 @@
                 <label class="on-stat"><input type="number" min="0" data-proxy="sheetCoinPL"><span>PL</span></label>
               </div>
               <p class="on-dica">Itens mágicos com bônus (Anel de Proteção, armas +1) e os Efeitos de Magia ficam no Passo 5 do Assistente.</p>
+            </div>
+
+            <div class="on-card" id="onIdentidade">
+              <h3 class="on-titulo"><i class="fa-solid fa-id-card"></i> Identidade</h3>
+              <div class="on-campos">
+                <label class="on-campo on-largo"><span>Nome do Personagem</span><input type="text" class="form-control" data-proxy="sheetCharName"></label>
+                <label class="on-campo"><span>Jogador</span><input type="text" class="form-control" data-proxy="sheetPlayerNameDisplay"></label>
+                <label class="on-campo"><span>Classe</span><input type="text" class="form-control" data-proxy="sheetClassName"></label>
+                <label class="on-campo on-curto"><span>Nível</span><input type="text" class="form-control" data-proxy="sheetLevel"></label>
+                <label class="on-campo"><span>Subclasse</span><input type="text" class="form-control" data-proxy="sheetSubclass"></label>
+                <label class="on-campo"><span>Espécie</span><input type="text" class="form-control" data-proxy="sheetSpecies"></label>
+                <label class="on-campo"><span>Origem</span><input type="text" class="form-control" data-proxy="sheetOrigin"></label>
+                <label class="on-campo on-curto"><span>EXP</span><input type="text" class="form-control" data-proxy="sheetXP" inputmode="numeric"></label>
+                <label class="on-campo"><span>Alinhamento</span><input type="text" class="form-control" data-proxy="sheetAlignment"></label>
+              </div>
+              <p class="on-dica">Classe, espécie e origem de verdade mudam no Assistente; aqui você troca só o texto que sai na ficha.</p>
             </div>
 
             <div class="on-card" id="onPersonagem">
@@ -2238,7 +2232,7 @@
   <!-- SCRIPTS -->
   <script src="../config.js"></script>
   <script>
-    ["../js/google-drive.js", "data.js", "data-expansoes.js", "itens-magicos.js", "app.js", "bio-random.js", "pdf-export.js", "novidades.js"].forEach(function (js) {
+    ["../js/google-drive.js", "data.js", "data-expansoes.js", "itens-magicos.js", "app.js", "origem-viewer.js", "bio-random.js", "pdf-export.js", "novidades.js"].forEach(function (js) {
       document.write('<script src="' + comVersao(js) + '"><\/script>');
     });
   </script>

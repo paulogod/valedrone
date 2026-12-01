@@ -2,6 +2,33 @@
 
 No site, este texto abre pelo botão **Novidades** no topo do criador (`novidades.js`).
 
+## Atualização de 01/12/2026 — Classe, espécie e antecedente mais fáceis de ver
+
+### 🪪 O que vai para a ficha, na hora
+- Logo abaixo de Classe, Espécie e Antecedente (Passo 1) aparece um cartão com
+  o que a escolha dá: dado de vida, salvaguardas, armaduras, armas e perícias da
+  classe; tamanho, deslocamento, visão no escuro e traços da espécie; atributos,
+  talento de origem, perícias, ferramenta e equipamento do antecedente.
+- O cartão da classe mostra as características que você já tem no seu nível.
+
+### 📖 Botão "Ver completa"
+- Abre uma janela com o item inteiro: características da classe do nível 1 ao
+  20 (com o seu nível destacado) e todas as subclasses; traços e linhagens da
+  espécie; o talento do antecedente com o texto do livro.
+- Do lado fica a lista das outras opções, separadas por livro e com busca, para
+  comparar e trocar pelo botão "Escolher".
+- Os textos começam fechados, só com o resumo; "Abrir todos os textos" abre
+  tudo de uma vez. No celular, a lista vira uma faixa que desliza para o lado.
+
+### 🐉 Ficha Online mais direta
+- Vida, CA, Iniciativa, Deslocamento, as 6 salvaguardas e os ataques ficam
+  juntos no topo, sem repetir em outro bloco.
+- As salvaguardas agora têm nome na tela; um clique rola.
+- A lista das 15 condições fica recolhida e abre sozinha quando alguma está ativa.
+- Nova ordem: Combate, Ataques, Atributos e o resto; Identidade foi para o fim.
+- Personagem sem espaços de magia (Guerreiro, Ladino, Bárbaro…) não vê mais as
+  linhas "sem espaços neste nível".
+
 ## Atualização de 27/11/2026 — Novas classes, espécies e antecedentes
 
 Esta atualização traz o conteúdo **oficial** lançado depois do Livro do Jogador,

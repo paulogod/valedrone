@@ -2162,16 +2162,10 @@ function renderSpeciesBackgroundSummary() {
   if (!container) return;
   if (!speciesObj || !bgObj) { container.innerHTML = ""; return; }
 
-  // Cada traço abre no clique com o texto do livro (campo `full`); fechado,
-  // continua mostrando só o resumo de uma linha.
-  let traitsHtml = speciesObj.traits.map(t => t.full
-    ? `<details class="sub-feat">
-         <summary><strong>${t.name.split(" (")[0]}</strong>
-           <span class="sub-feat-resumo">${t.desc}</span></summary>
-         ${formatarTextoDeRegras(t.full)}
-         ${fonteHtml(speciesObj)}
-       </details>`
-    : `<p><strong>${t.name}:</strong> ${t.desc}</p>`).join("");
+  // Os traços da espécie oficial já estão no cartão logo abaixo do seletor
+  // (e inteiros no "Ver completa"); aqui ficam só a linhagem escolhida e o
+  // que depende das escolhas, para não repetir a mesma lista duas vezes.
+  let traitsHtml = "";
 
   // Espécie personalizada não tem traços de tabela: o resumo mostra o texto
   // que o jogador escreveu, que é tudo o que o app sabe sobre ela.
@@ -2237,9 +2231,8 @@ function renderSpeciesBackgroundSummary() {
   const langsStr = getFormattedLanguages();
 
   container.innerHTML = `
-    <h4><i class="fa-solid fa-dna"></i> Traços da Espécie (${speciesObj.name})</h4>
-    <div class="especie-tracos">${traitsHtml}</div>
-    ${speciesObj.isCustom ? "" : fonteHtml(speciesObj)}
+    ${traitsHtml ? `<h4><i class="fa-solid fa-dna"></i> ${speciesObj.isCustom ? `Traços da Espécie (${speciesObj.name})` : (speciesObj.lineageLabel || "Linhagem")}</h4>
+    <div class="especie-tracos">${traitsHtml}</div>` : ""}
     <h4><i class="fa-solid fa-scroll"></i> Antecedente (${getBackgroundLabel(bgObj)}) • Talento de Origem: ${featName}</h4>
     ${formatarTextoDeRegras(featDesc)}
     ${(() => {
@@ -2891,7 +2884,9 @@ function renderSpellSlots() {
   const linhas = totais.map((total, i) => {
     const nivel = i + 1;
     if (!total) {
-      if (nivel > ultimoCirculo) return "";
+      // Sem nenhum espaço de magia (Guerreiro, Ladino...), a linha vazia é só
+      // ruído: as magias grátis de espécie/talento aparecem logo abaixo.
+      if (!temAlgum || nivel > ultimoCirculo) return "";
       return `<div class="uso-linha is-vazia">
         <span class="uso-nome">${nivel}º Círculo <small>sem espaços neste nível</small></span>
       </div>`;
@@ -3254,6 +3249,10 @@ function renderConditions() {
   if (resumo) {
     resumo.textContent = ativas ? `${ativas} ativa(s)` : "nenhuma ativa";
   }
+  // A lista das 15 condições fica recolhida; abre sozinha quando alguma
+  // está valendo, para não esconder o que muda a rolagem.
+  const bloco = document.getElementById("conditionsBloco");
+  if (bloco && ativas && !bloco.open) bloco.open = true;
 }
 
 /* ---------------------------------------------- CONTROLE DE PONTOS DE VIDA */
@@ -3723,13 +3722,14 @@ function renderCombatSummary(forcar = false) {
         <i class="fa-solid fa-bolt"></i><strong>${escHtml(init || "—")}</strong><small>Iniciativa</small></button>
       <span class="combate-stat" title="Deslocamento"><i class="fa-solid fa-person-running"></i><strong>${escHtml(desloc || "—")}</strong><small>Desloc.</small></span>
     </div>
+    <div class="combate-sub">Salvaguardas <small>clique para rolar</small></div>
     <div class="combate-saves">
       ${saves.map(s => `<button type="button" class="combate-save${s.prof ? " is-prof" : ""}${s.manual ? " is-manual" : ""}"
           data-comb-roll="Salvaguarda de ${s.nome}" data-comb-mod="${s.mod}"
           title="Rolar salvaguarda de ${s.nome}${s.prof ? " (proficiente)" : ""}${s.manual ? " — editada à mão" : ""}">
           <small>${s.abbr}</small><strong>${sinal(s.mod)}</strong></button>`).join("")}
     </div>
-    ${ataques.length ? `<div class="combate-ataques">
+    ${ataques.length ? `<div class="combate-sub">Ataques</div><div class="combate-ataques">
       ${ataques.map(r => `<button type="button" class="combate-ataque${r.edited ? " is-manual" : ""}" data-comb-atk="${escHtml(r.uid)}"
           title="Rolar ataque e dano${r.edited ? " (linha editada à mão)" : ""}">
         <span class="combate-atk-nome">${escHtml(r.name)}</span>
@@ -7713,6 +7713,7 @@ function recalculateCharacter() {
   });
 
   saveToLocalStorage();
+  if (typeof renderOrigemCards === "function") renderOrigemCards();
 }
 
 /**

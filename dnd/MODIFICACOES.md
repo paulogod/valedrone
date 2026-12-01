@@ -1733,6 +1733,40 @@ Jogador.
 
 ---
 
+## 9f. Rodada 13 — ver classe, espécie e antecedente; Ficha Online sem repetição
+
+**Data:** 01/12/2026. Notas para os jogadores: `NOVIDADES.md`.
+
+Arquivo novo `origem-viewer.js`, carregado logo depois do `app.js`. Usa os
+helpers globais do `app.js` (`resolveClassObj`, `resolveSpeciesObj`,
+`formatarTextoDeRegras`, `fonteHtml`, `ordemDaFonte`, `nomeDaFonte`).
+
+- **Cartões** `#oc-classe`, `#oc-especie`, `#oc-antecedente` (`.origem-card`):
+  criados pelo próprio JS logo depois da grade de cada seletor do Passo 1.
+  `renderOrigemCards()` é chamado no fim de `recalculateCharacter()`.
+- **Janela** `#origemViewerModal` (`.ov-window`), criada sob demanda. Lista
+  agrupada por fonte, detalhe à direita, "Escolher" grava no `<select>` e
+  dispara o `change` que já existe (um caminho só para a mudança). Abre por
+  qualquer botão com `data-ov-abrir="classe|especie|antecedente"`. Itens
+  personalizados (⭐) não entram na lista.
+- `renderSpeciesBackgroundSummary()` não lista mais os traços da espécie
+  oficial (estão no cartão); fica a linhagem, o talento e perícias/idiomas.
+
+Ficha Online (`#onlinePanel`):
+
+- `#onCombate` perdeu CA, Iniciativa, Deslocamento, PV Máx. e Dados de Vida,
+  que já estão no `#combatSummary`/controle de PV da coluna de jogo. Ficaram
+  Bônus de Prof., Percepção Passiva, Tamanho, Escudo, Inspiração e Morte.
+- Ordem dos cartões e da navegação: Combate, Ataques, Atributos, Habilidades,
+  Magias, Proficiências, Equipamento, Identidade, Personagem.
+- `#combatSummary` ganhou os rótulos "Salvaguardas" e "Ataques" (`.combate-sub`).
+- Condições viraram `<details id="conditionsBloco">`; `renderConditions` abre
+  o bloco quando há alguma ativa.
+- `renderSpellSlots()`: sem nenhum espaço de magia, não desenha as linhas
+  vazias de círculo.
+
+---
+
 ## 10. Como o código da ficha funciona
 
 Toda a ficha vive no bloco marcado em `app.js` como
