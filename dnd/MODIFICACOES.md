@@ -1767,6 +1767,68 @@ Ficha Online (`#onlinePanel`):
 
 ---
 
+## 9g. Rodada 14 — sincronização /dnd ↔ /rpg
+
+**Data:** 04/12/2026. Sintomas na mesa: ficha de jogador desatualizada/"offline";
+ficha voltando de nível 5 para 4; ficha excluída voltando.
+
+Causas encontradas (`js/google-drive.js`, `dnd/app.js`, `rpg/app.js`):
+
+1. **Laço de envio:** `agendarSalvarFichaNoDrive` chamava `recalculateCharacter`,
+   que salva e agenda outro envio. Uma aba parada com ficha vinculada fazia
+   ~100 POST/min ao ntfy.sh. O ntfy limita por IP (~60 de rajada, depois 1 a
+   cada 5–10 s); a mesa no mesmo Wi-Fi é um IP só → 429 para todos, e os erros
+   eram engolidos. O laço também mantinha `_ultimaEdicaoLocal` sempre "agora",
+   então a vida mandada pelo Mestre nunca era lida.
+2. **Mestre mandava a ficha inteira:** `updateLinkedSheetAsMaster` publicava a
+   cópia do Mestre (que podia ser antiga) com horário "agora" na conta do
+   jogador, na mesa e no Drive. A sincronização do jogador trocava a ficha
+   local pela remota só pelo horário de envio.
+3. **Exclusão:** dizer "não" ao Drive deixava a cópia remota; a ficha aberta e
+   envios já agendados a republicavam; a mesa continuava com ela.
+4. **Retenção do ntfy.sh** (medido): mensagem some em 12 h; acima de 4 KB vira
+   anexo e some em 3 h. Ficha de jogo passa de 4 KB.
+
+Correções:
+
+- `editadoEm` (ISO) na ficha: carimbado em `saveToLocalStorage` só se houve
+  interação real da pessoa (eventos `isTrusted` nos últimos 3 s) e fora de
+  `applyLoadedCharacter` (`_carregandoFicha`). `remotaEhMaisNova()` decide qual
+  cópia vale; cópia com `driveLastUpdatedBy: 'mestre'` nunca substitui a do
+  jogador. Cópia local mais nova é reenviada (`reenviar`).
+- Mestre envia só `{ currentHp, tempHp, deathSaves }` (`t: 'master_hp'`, campo
+  `patch`) no canal `vd_chr_`; no Drive faz ler-alterar-gravar só desses campos.
+  `getFileMeta` devolve `meta.patch` (envelopes antigos `master_update` viram
+  pacote também). O /dnd aplica com marcador próprio `hpDoMestreEm`, comparado
+  com `editadoEm` (não com `driveModifiedTime`). O /rpg não "avança" o
+  `driveModifiedTime` da ficha com o próprio envio.
+- `saveSheetToDrive`: `driveLastUpdatedBy` e `updatedBy` no envelope; o Mestre
+  não vira dono da ficha de um jogador (não grava no Drive nem no canal da conta
+  dele). `listMySheets` ignora envelopes do Mestre, respeita `sheet_delete`
+  (devolve `lista.excluidas`); `listMesaSheets` não deixa cópia do Mestre
+  substituir a do jogador.
+- Exclusão: `excluirFichaEmTodaParte()` (registro local `dnd55_fichas_excluidas`,
+  sai das mesas com `mesa_unlink`, `deleteFile` manda à lixeira todas as cópias
+  do `vdCharId`). Só uma edição posterior à exclusão traz a ficha de volta.
+- Relay: `relayFetch` com pausa em 429/erro (`Retry-After`), evento
+  `vd-nuvem-estado`; `saveSheetToDrive` devolve `nuvemFalhou` e o /dnd reenvia.
+  Assinaturas SSE (`assinarFicha`, `assinarMesa`) no lugar das consultas de 8 s;
+  consulta de reserva a cada 3 min. Envio automático agrupado (5 s) e reenvio a
+  cada 2 h com a página aberta (retenção do ntfy).
+
+Medido no Chrome com o relay interceptado: aba parada 100 → 0 envios/min; 5
+edições seguidas → 1 envio (conta + mesa); /rpg parado: 1 requisição + 1
+assinatura em 60 s. Cenário "jogador sobe para o 5, Mestre com cópia nível 4 dá
+dano (código novo e antigo)" → fica no 5 com o dano aplicado; exclusão some do
+aparelho, da conta e da mesa.
+
+Limite que continua: sem servidor próprio, a nuvem (ntfy.sh) não guarda nada
+por mais de 12 h. Quem usa só e-mail perde a cópia na nuvem de um dia para o
+outro (a do aparelho fica). Persistência de verdade: login Google (Drive) ou um
+armazenamento próprio (ex.: Cloudflare Worker + KV, como o `workers/` do chat).
+
+---
+
 ## 10. Como o código da ficha funciona
 
 Toda a ficha vive no bloco marcado em `app.js` como

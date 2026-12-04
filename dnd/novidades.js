@@ -11,6 +11,33 @@
 
   const NOVIDADES = [
     {
+      id: "2026-12-04",
+      data: "04/12/2026",
+      titulo: "Sincronização da mesa corrigida",
+      intro: "Correções para as fichas não ficarem desatualizadas, não voltarem para uma versão antiga e poderem ser excluídas de verdade.",
+      secoes: [
+        { icone: "fa-rotate", titulo: "Fichas sempre na versão certa", itens: [
+          "A ficha não volta mais para uma versão antiga (como de nível 5 para 4) quando o Mestre sincroniza ou dá dano: o Mestre envia só a vida, e vale sempre a última edição feita pelo jogador.",
+          "Dano, cura e temporários dados pelo Mestre chegam na hora na tela do jogador.",
+          "Se a sua conta tiver uma versão mais nova da ficha (editada no celular, por exemplo), a ficha aberta passa a mostrá-la."
+        ] },
+        { icone: "fa-wifi", titulo: "Mesa inteira no mesmo Wi-Fi", itens: [
+          "Cada ficha aberta enviava dados à nuvem o tempo todo, mesmo parada. Com vários jogadores na mesma rede, o serviço de nuvem bloqueava todo mundo e as fichas ficavam \"offline\". Agora só se envia quando algo muda.",
+          "Se a nuvem pedir uma pausa, aparece um aviso e a ficha é reenviada sozinha."
+        ] },
+        { icone: "fa-trash", titulo: "Excluir ficha", itens: [
+          "Excluir agora tira a ficha deste aparelho, da sua conta (vai para a lixeira do Google Drive) e das mesas, e ela não volta na sincronização seguinte."
+        ] },
+        { icone: "fa-book", titulo: "Textos das magias", itens: [
+          "Fome de Hadar e Campo Antimagia tinham no meio da descrição a legenda de uma ilustração do livro (\"O ousado Mago Melf...\" e \"A lendária bruxa Tasha...\"). As frases foram removidas."
+        ] },
+        { icone: "fa-circle-info", titulo: "Importante", itens: [
+          "Todos (jogadores e Mestre) precisam recarregar a página uma vez para receber a correção.",
+          "O login só com e-mail guarda a ficha na nuvem por algumas horas. Para ter a ficha em outro aparelho no dia seguinte, entre com \"Entrar com Google\" (salva no seu Google Drive)."
+        ] }
+      ]
+    },
+    {
       id: "2026-12-01",
       data: "01/12/2026",
       titulo: "Classe, espécie e antecedente mais fáceis de ver",

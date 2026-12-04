@@ -6,6 +6,11 @@
 
 // Estado Global do Personagem
 let character = createBlankCharacter();
+// Quando a pessoa mexeu na tela pela última vez e se uma ficha está sendo
+// aberta agora: decidem se o salvamento carimba `editadoEm` (saveToLocalStorage).
+let _interacaoUsuarioEm = 0;
+let _digitacaoEm = 0;          // só campos de texto/seleção: "está preenchendo agora"
+let _carregandoFicha = false;
 
 /**
  * Estado inicial: ficha em branco. Nada de personagem de exemplo — todos os
@@ -699,6 +704,16 @@ function mergeIntoBlankCharacter(data) {
  * o conteúdo antigo.
  */
 function applyLoadedCharacter(data) {
+  // Abrir uma ficha não é editá-la: o recálculo daqui salva, mas não pode
+  // carimbar `editadoEm` (senão uma cópia antiga aberta viraria "a mais nova").
+  _carregandoFicha = true;
+  try { aplicarFichaCarregada(data); } finally {
+    _carregandoFicha = false;
+    _interacaoUsuarioEm = 0;
+  }
+}
+
+function aplicarFichaCarregada(data) {
   _ofWeaponsSig = null;
   _ofSpellsSig = null;
   _ultimoMaxHp = null;       // ficha nova na tela: o próximo recálculo só anota o máximo
@@ -11766,6 +11781,12 @@ function saveToLocalStorage(forceSlot = false, skipDriveSync = false) {
     if (!skipDriveSync && typeof registrarEdicaoLocalDnd === "function") {
       registrarEdicaoLocalDnd();
     }
+    // `editadoEm` diz quando a PESSOA mudou a ficha. É o que decide qual cópia
+    // vale entre aparelhos e a mesa — o horário de envio não serve, porque
+    // reenviar uma cópia antiga também gera um horário novo.
+    if (!skipDriveSync && !_carregandoFicha && Date.now() - _interacaoUsuarioEm < 3000) {
+      character.editadoEm = new Date().toISOString();
+    }
     localStorage.setItem("dnd55_active_character", JSON.stringify(character));
     // A partir da primeira edição o cache é o trabalho em andamento, não uma
     // sessão anterior — oferecer "restaurar" aqui só confundiria.
@@ -12058,18 +12079,11 @@ function renderSavedCharsList() {
     });
 
     item.querySelector(".btn-del-char").addEventListener("click", async () => {
-      if (confirm(`Deseja excluir a ficha "${c.name || "sem nome"}"?`)) {
-        if (c.driveFileId && window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn()) {
-          if (confirm("Deseja remover esta ficha também do seu Google Drive?")) {
-            try { await window.VDGoogleDrive.deleteFile(c.driveFileId, c.id); } catch (e) {}
-          }
-        }
-        let list = JSON.parse(localStorage.getItem("dnd55_saved_characters") || "[]");
-        list = list.filter(item => item.id !== c.id);
-        localStorage.setItem("dnd55_saved_characters", JSON.stringify(list));
-        renderSavedCharsList();
-        showToast("Ficha excluída.");
-      }
+      const logado = window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn();
+      const aviso = `Excluir a ficha "${c.name || "sem nome"}"?`
+        + (logado ? "\n\nEla sai deste aparelho, da sua conta (vai para a lixeira do Google Drive) e das mesas em que estiver." : "");
+      if (!confirm(aviso)) return;
+      await excluirFichaEmTodaParte(c);
     });
 
     container.appendChild(item);
@@ -13173,7 +13187,45 @@ function bindCampanha() {
 const DND_MESA_INVITE_KEY = "dnd55_mesa_convite";
 const DND_MESAS_LISTA_KEY = "dnd55_mesas_conhecidas";
 let _ultimaEdicaoLocal = 0;
+// Só o que a pessoa faz conta como edição (ver saveToLocalStorage).
+["input", "change", "click"].forEach(tipo => document.addEventListener(tipo, (e) => {
+  if (!e.isTrusted) return;
+  if (tipo === "click" && !(e.target.closest && e.target.closest("button, label, input, select, [role=button], .of-prof-mark"))) return;
+  _interacaoUsuarioEm = Date.now();
+  if (tipo !== "click") _digitacaoEm = Date.now();
+}, true));
+
+/** Fichas excluídas neste aparelho: { id: quando } — a sincronização não as traz de volta */
+const DND_EXCLUIDAS_KEY = "dnd55_fichas_excluidas";
+function fichasExcluidas() {
+  try { return JSON.parse(localStorage.getItem(DND_EXCLUIDAS_KEY) || "{}") || {}; } catch (e) { return {}; }
+}
+function marcarFichaExcluida(id, quando = new Date().toISOString()) {
+  if (!id) return;
+  const mapa = fichasExcluidas();
+  mapa[id] = quando;
+  try { localStorage.setItem(DND_EXCLUIDAS_KEY, JSON.stringify(mapa)); } catch (e) {}
+}
+/** A cópia `ficha` foi editada depois da exclusão? (aí é trabalho novo e volta) */
+function excluidaAntesDe(ficha, quando) {
+  return !!quando && !(String((ficha && ficha.editadoEm) || "") > quando);
+}
+
+/**
+ * Qual cópia vale: a editada por último pela pessoa (`editadoEm`). Cópia que o
+ * Mestre enviou nunca substitui a do jogador inteira (dela só vale a vida).
+ * Fichas antigas, sem `editadoEm` nos dois lados, seguem o horário de envio.
+ */
+function remotaEhMaisNova(remota, local, mtimeRemoto) {
+  if (!local) return true;
+  if (remota && remota.driveLastUpdatedBy === "mestre") return false;
+  const r = String((remota && remota.editadoEm) || "");
+  const l = String(local.editadoEm || "");
+  if (r || l) return r > l;
+  return !!(mtimeRemoto && local.driveModifiedTime && mtimeRemoto > local.driveModifiedTime);
+}
 let _driveSaveTimer = null;
+let _recalculandoParaNuvem = false;
 let _salvandoNoDrive = false;
 let _sincronizandoDriveJogador = false;
 
@@ -13535,19 +13587,39 @@ function atualizarMetadadosDriveLocal(charId, driveMeta, mesaInfo) {
   } catch (e) {}
 }
 
-function agendarSalvarFichaNoDrive(charObj, imediato = false) {
+function agendarSalvarFichaNoDrive(charObj, imediato = false, esperaMs = null) {
   if (!window.VDGoogleDrive || !window.VDGoogleDrive.isLoggedIn()) return;
   if (_fichaDoMestre && !imediato) return;
+  if (_recalculandoParaNuvem) return;
   clearTimeout(_driveSaveTimer);
-  const delay = imediato ? 150 : 1200;
+  // Edições em sequência (cliques de PV, perícias...) viram um envio só.
+  const delay = esperaMs !== null ? esperaMs : (imediato ? 150 : 5000);
   _driveSaveTimer = setTimeout(async () => {
-    if (_salvandoNoDrive) return;
+    if (_salvandoNoDrive) {             // outro envio em andamento: tenta logo depois
+      agendarSalvarFichaNoDrive(charObj, imediato, 2000);
+      return;
+    }
+    // Excluída depois da última edição: não reenviar (voltaria para a mesa)
+    if (excluidaAntesDe(charObj, fichasExcluidas()[charObj.id])) return;
     _salvandoNoDrive = true;
     try {
       if (character && charObj && character.id === charObj.id) {
-        recalculateCharacter();
+        // O recálculo salva no aparelho, e salvar agenda um envio à nuvem: sem
+        // esta trava, cada envio agendava o seguinte e a aba parada mandava
+        // ~100 envios por minuto. O serviço de nuvem limita por IP e a mesa
+        // inteira (mesmo Wi-Fi) ficava sem sincronizar.
+        _recalculandoParaNuvem = true;
+        try { recalculateCharacter(); } finally { _recalculandoParaNuvem = false; }
       }
-      const res = await window.VDGoogleDrive.saveSheetToDrive(charObj, { updatedBy: "jogador" });
+      // Ficha de jogador aberta pelo painel do Mestre: o salvamento é do Mestre
+      // (não passa por cima da cópia do jogador nem vira ficha da conta dele).
+      const res = await window.VDGoogleDrive.saveSheetToDrive(charObj, { updatedBy: _fichaDoMestre ? "mestre" : "jogador" });
+      if (res && res.nuvemFalhou) {
+        // A nuvem recusou (limite de envios ou sem rede): tenta de novo quando
+        // ela liberar, para a mesa não ficar com a versão antiga.
+        const est = window.VDGoogleDrive.estadoNuvem ? window.VDGoogleDrive.estadoNuvem() : { esperaMs: 30000 };
+        setTimeout(() => agendarSalvarFichaNoDrive(charObj, false, 0), Math.max(15000, est.esperaMs + 2000));
+      }
       if (res && res.id) {
         atualizarMetadadosDriveLocal(charObj.id, res);
         if (imediato) {
@@ -13793,6 +13865,49 @@ async function vincularFichaAtualAMesa() {
 /**
  * Sincroniza todas as fichas do Google Drive do jogador com a lista local ("Salvos").
  */
+/**
+ * Exclui uma ficha de verdade: daqui, da conta (Drive + nuvem) e das mesas.
+ * Antes ela voltava na sincronização seguinte — a cópia da nuvem, a da mesa
+ * ou a própria ficha aberta na tela eram reenviadas. Agora fica registrado
+ * que foi excluída, e só uma edição feita depois disso a traz de volta.
+ */
+async function excluirFichaEmTodaParte(c) {
+  if (!c || !c.id) return;
+  const quando = new Date().toISOString();
+  marcarFichaExcluida(c.id, quando);
+  clearTimeout(_driveSaveTimer);   // um envio já agendado republicaria a ficha
+
+  let list = JSON.parse(localStorage.getItem("dnd55_saved_characters") || "[]");
+  list = list.filter(item => item.id !== c.id);
+  localStorage.setItem("dnd55_saved_characters", JSON.stringify(list));
+
+  // Era a ficha aberta: a tela vira uma ficha em branco (senão o salvamento
+  // automático a gravaria de novo em seguida).
+  if (character && character.id === c.id) {
+    character = createBlankCharacter();
+    localStorage.removeItem("dnd55_active_character");
+    applyLoadedCharacter(character);
+  }
+  renderSavedCharsList();
+
+  if (window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn()) {
+    try {
+      // Sai das mesas primeiro (o Mestre deixa de recebê-la) e depois da conta
+      for (const m of obterMesasDaFicha(c)) {
+        try {
+          await window.VDGoogleDrive.unlinkSheetFromMesa(Object.assign({}, c, { _excluindo: true }), m.mesaId);
+        } catch (e) {}
+      }
+      await window.VDGoogleDrive.deleteFile(c.driveFileId || `cloud_${c.id}`, c.id);
+      showToast(`🗑️ Ficha "${c.name || "sem nome"}" excluída deste aparelho, da sua conta e das mesas.`);
+    } catch (e) {
+      showToast(`Ficha excluída daqui. Não foi possível avisar a nuvem agora: ${e.message || e}`);
+    }
+  } else {
+    showToast("Ficha excluída deste aparelho.");
+  }
+}
+
 async function sincronizarFichasJogadorComDrive(silencioso = false) {
   if (!window.VDGoogleDrive || !window.VDGoogleDrive.isLoggedIn()) {
     if (!silencioso) {
@@ -13811,10 +13926,11 @@ async function sincronizarFichasJogadorComDrive(silencioso = false) {
   _sincronizandoDriveJogador = true;
 
   try {
-    const savedList = JSON.parse(localStorage.getItem("dnd55_saved_characters") || "[]");
+    let savedList = JSON.parse(localStorage.getItem("dnd55_saved_characters") || "[]");
+    const excluidas = fichasExcluidas();
 
     // Inclui na lista local a ficha aberta na tela (ou da sessão anterior) se ela tiver conteúdo
-    const temConteudo = (c) => c && !c._fichaDoMestre && (
+    const temConteudo = (c) => c && !c._fichaDoMestre && !excluidaAntesDe(c, excluidas[c.id]) && (
       (c.name && c.name.trim() !== "") ||
       (c.class1 && c.class1 !== "none") ||
       (c.species && c.species !== "none")
@@ -13833,16 +13949,35 @@ async function sincronizarFichasJogadorComDrive(silencioso = false) {
     const remotos = await window.VDGoogleDrive.listMySheets();
     let baixadas = 0;
     let enviadas = 0;
+    const reenviar = new Set();   // ids cuja cópia local é mais nova que a da nuvem
+
+    // 0. Excluída em outro aparelho: sai da lista daqui também (se não foi
+    //    editada aqui depois disso). A ficha aberta na tela continua na tela.
+    Object.entries(remotos.excluidas || {}).forEach(([id, quando]) => {
+      const antes = savedList.length;
+      savedList = savedList.filter(c => c.id !== id || !excluidaAntesDe(c, quando));
+      if (savedList.length !== antes) marcarFichaExcluida(id, quando);
+    });
 
     // 1. Baixa fichas do Drive/Nuvem que não existem localmente ou que estão mais novas
     for (const arq of remotos) {
       const charIdProp = arq.appProperties && arq.appProperties.vdCharId;
       const idx = savedList.findIndex(c => c.driveFileId === arq.id || (charIdProp && c.id === charIdProp));
       const local = idx >= 0 ? savedList[idx] : null;
+      const apagadaEm = charIdProp && excluidas[charIdProp];
 
-      if (!local || (arq.modifiedTime && local.driveModifiedTime && arq.modifiedTime > local.driveModifiedTime)) {
+      const mudouNaNuvem = !local || !local.driveModifiedTime || (arq.modifiedTime && arq.modifiedTime > local.driveModifiedTime);
+      if (mudouNaNuvem) {
         try {
           const { data } = await window.VDGoogleDrive.getFileJson(arq.id);
+          // Excluída aqui e não editada depois: não volta para a lista.
+          if (data && apagadaEm && excluidaAntesDe(data, apagadaEm)) continue;
+          // Uma cópia mais antiga (ou enviada pelo Mestre) não passa por cima
+          // da ficha daqui — foi assim que uma ficha nível 5 voltou para o 4.
+          if (data && data.class1 && local && !remotaEhMaisNova(data, local, arq.modifiedTime)) {
+            if (String(local.editadoEm || "") > String(data.editadoEm || "")) reenviar.add(local.id);
+            continue;
+          }
           if (data && data.class1) {
             data.driveFileId = arq.id;
             data.driveModifiedTime = arq.modifiedTime;
@@ -13859,6 +13994,13 @@ async function sincronizarFichasJogadorComDrive(silencioso = false) {
             if (idx >= 0) savedList[idx] = data;
             else savedList.push(data);
             baixadas++;
+            // É a ficha aberta aqui e ninguém está mexendo nela agora: a tela
+            // passa a mostrar a versão nova, em vez de seguir com a antiga.
+            if (local && character && character.id === data.id && !_fichaDoMestre
+                && Date.now() - _digitacaoEm > 5000) {
+              applyLoadedCharacter(data);
+              showToast(`☁️ "${data.name || "Ficha"}" foi atualizada com a versão mais nova da sua conta.`);
+            }
           }
         } catch (e) {
           console.warn("Erro ao baixar ficha do Drive:", arq.id, e);
@@ -13869,11 +14011,12 @@ async function sincronizarFichasJogadorComDrive(silencioso = false) {
       }
     }
 
-    // 2. Envia fichas salvas localmente que ainda não estão no Google Drive (ou que só tinham ID temporário)
+    // 2. Envia fichas salvas localmente que ainda não estão no Google Drive (ou que só tinham ID temporário),
+    //    e as que estão mais novas aqui do que na nuvem (corrige a cópia antiga de lá)
     const temTokenOAuth = window.VDGoogleDrive.hasDriveToken && window.VDGoogleDrive.hasDriveToken();
     for (let i = 0; i < savedList.length; i++) {
       const c = savedList[i];
-      const precisaSubir = !c.driveFileId || (temTokenOAuth && String(c.driveFileId).startsWith("cloud_"));
+      const precisaSubir = !c.driveFileId || reenviar.has(c.id) || (temTokenOAuth && String(c.driveFileId).startsWith("cloud_"));
       if (precisaSubir && temConteudo(c)) {
         try {
           const res = await window.VDGoogleDrive.saveSheetToDrive(c, { updatedBy: "jogador" });
@@ -13936,15 +14079,30 @@ async function verificarAtualizacaoDoMestreNoDrive() {
   try {
     const meta = await window.VDGoogleDrive.getFileMeta(character.driveFileId);
     if (!meta || meta.trashed || !meta.modifiedTime) return;
-    if (character.driveModifiedTime && meta.modifiedTime <= character.driveModifiedTime) return;
 
-    const { data } = await window.VDGoogleDrive.getFileJson(character.driveFileId);
-    if (!data || !data.class1) return;
+    let data;
+    if (meta.patch) {
+      // Pacote de vida do Mestre. Tem marcador próprio: o horário da ficha
+      // (driveModifiedTime) é de quando o JOGADOR salvou, e misturar os dois
+      // fazia a sincronização achar que uma cópia antiga era a mais nova.
+      // Vale se for mais novo que o último pacote aplicado e que a última
+      // edição do próprio jogador (aí a vida que ele mesmo marcou prevalece).
+      // Não usa o horário de salvamento: a ficha salva sozinha o tempo todo, e
+      // um salvamento logo depois do dano fazia o dano ser ignorado.
+      const base = [character.hpDoMestreEm || "", character.editadoEm || ""].sort().pop();
+      if (base && meta.modifiedTime <= base) return;
+      character.hpDoMestreEm = meta.modifiedTime;
+      data = meta.patch;
+    } else {
+      if (character.driveModifiedTime && meta.modifiedTime <= character.driveModifiedTime) return;
+      ({ data } = await window.VDGoogleDrive.getFileJson(character.driveFileId));
+      if (!data || !data.class1) return;
+      character.driveModifiedTime = meta.modifiedTime;
+    }
 
     const pvAntes = character.currentHp;
     const tmpAntes = character.tempHp || 0;
 
-    character.driveModifiedTime = meta.modifiedTime;
     if (data.currentHp !== undefined && data.currentHp !== null) character.currentHp = +data.currentHp;
     if (data.tempHp !== undefined && data.tempHp !== null) character.tempHp = +data.tempHp;
     if (data.deathSaves && typeof data.deathSaves === "object") {
@@ -14096,12 +14254,50 @@ async function verificarAtualizacaoDoMestreNoDrive() {
     });
   }
 
-  // Polling periódico para receber atualizações de PV feitas pelo Mestre no /rpg
+  // O canal de nuvem (ntfy.sh) apaga o que recebeu: em 12 h a mensagem, e em
+  // 3 h a ficha que passa de 4 KB (vira anexo). Enquanto o criador estiver
+  // aberto, a ficha da mesa é reenviada a cada 2 h para o Mestre não perdê-la
+  // no meio da sessão. Reenviar não é editar: `editadoEm` não muda.
   setInterval(() => {
-    if (document.visibilityState === "visible") {
-      verificarAtualizacaoDoMestreNoDrive();
+    if (_fichaDoMestre || !character || !character.id) return;
+    if (!window.VDGoogleDrive || !window.VDGoogleDrive.isLoggedIn()) return;
+    if (!obterMesasDaFicha(character).length && !character.driveFileId) return;
+    agendarSalvarFichaNoDrive(character, false);
+  }, 2 * 60 * 60 * 1000);
+
+  // Vida mudada pelo Mestre no /rpg: chega pela assinatura da ficha (uma
+  // conexão aberta), não mais por consulta a cada 8 s — que, somada à dos
+  // outros jogadores no mesmo Wi-Fi, estourava o limite do serviço de nuvem.
+  let pararAssinatura = null, fichaAssinada = null;
+  const acompanharFichaAberta = async () => {
+    const logado = window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn() && window.VDGoogleDrive.assinarFicha;
+    const alvo = logado && !_fichaDoMestre && character && character.driveFileId ? character.id : null;
+    if (alvo === fichaAssinada) return;
+    if (pararAssinatura) pararAssinatura();
+    pararAssinatura = null;
+    fichaAssinada = alvo;
+    if (alvo) {
+      const parar = await window.VDGoogleDrive.assinarFicha(alvo, () => setTimeout(verificarAtualizacaoDoMestreNoDrive, 300));
+      if (fichaAssinada === alvo) pararAssinatura = parar; else parar();
     }
-  }, 8000);
+  };
+  setInterval(acompanharFichaAberta, 10000);   // só confere se trocou de ficha (sem rede)
+  setTimeout(acompanharFichaAberta, 1500);
+  // Reserva: se a assinatura cair, uma consulta a cada 3 min ainda traz a vida
+  setInterval(() => {
+    if (document.visibilityState === "visible") verificarAtualizacaoDoMestreNoDrive();
+  }, 3 * 60 * 1000);
+
+  // Avisa uma vez quando a nuvem pede para esperar (o envio é refeito sozinho)
+  let avisouNuvem = false;
+  window.addEventListener("vd-nuvem-estado", (e) => {
+    const st = e.detail || {};
+    if (st.esperaMs > 0 && !avisouNuvem) {
+      avisouNuvem = true;
+      showToast(`☁️ A nuvem pediu uma pausa (${st.ultimoErro || "sem conexão"}). A ficha será reenviada sozinha em instantes.`);
+    }
+    if (st.ok) avisouNuvem = false;
+  });
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {

@@ -181,47 +181,173 @@
     return copy;
   }
 
+  /**
+   * O que o Mestre pode mudar na ficha de um jogador pelo /rpg: só a vida.
+   * Mandar a ficha inteira fazia a cópia do Mestre (às vezes de uma sessão
+   * antiga, nível 4) passar por cima da ficha mais nova do jogador.
+   */
+  function extrairPacoteDoMestre(dados) {
+    if (!dados || typeof dados !== 'object') return null;
+    const p = {};
+    if (dados.currentHp !== undefined && dados.currentHp !== null) p.currentHp = +dados.currentHp;
+    if (dados.tempHp !== undefined && dados.tempHp !== null) p.tempHp = +dados.tempHp || 0;
+    if (dados.deathSaves && typeof dados.deathSaves === 'object') p.deathSaves = Object.assign({}, dados.deathSaves);
+    return Object.keys(p).length ? p : null;
+  }
+
+  /*
+   * O relay (ntfy.sh) limita requisições por IP: ~60 de uma vez e depois uma
+   * a cada 5–10 s. Numa mesa, todos no mesmo Wi-Fi contam como um só IP —
+   * consultar a cada 8 s em cada aparelho estourava o limite em minutos e,
+   * daí em diante, envios e leituras falhavam em silêncio (fichas
+   * "desatualizadas" e "offline"). Agora: assinatura (uma conexão aberta que
+   * recebe as novidades) em vez de consulta repetida, e uma pausa respeitada
+   * quando o relay pede para esperar (HTTP 429).
+   */
+  const _relay = { bloqueadoAte: 0, falhas: 0, ultimoErro: '' };
+
+  function avisarEstadoNuvem() {
+    window.dispatchEvent(new CustomEvent('vd-nuvem-estado', { detail: estadoNuvem() }));
+  }
+
+  function estadoNuvem() {
+    const espera = Math.max(0, _relay.bloqueadoAte - Date.now());
+    return { ok: !espera && !_relay.falhas, esperaMs: espera, falhas: _relay.falhas, ultimoErro: _relay.ultimoErro };
+  }
+
+  function registrarFalhaRelay(res, err) {
+    _relay.falhas++;
+    if (res && res.status === 429) {
+      const ra = parseInt(res.headers.get('Retry-After'), 10);
+      _relay.bloqueadoAte = Date.now() + (ra > 0 ? ra * 1000 : 60000);
+      _relay.ultimoErro = 'limite de envios do serviço de nuvem (429)';
+    } else {
+      _relay.bloqueadoAte = Date.now() + Math.min(120000, 5000 * _relay.falhas);
+      _relay.ultimoErro = res ? `HTTP ${res.status}` : String((err && err.message) || err || 'sem conexão');
+    }
+    avisarEstadoNuvem();
+  }
+
+  function registrarSucessoRelay() {
+    if (!_relay.falhas && !_relay.bloqueadoAte) return;
+    _relay.falhas = 0;
+    _relay.bloqueadoAte = 0;
+    _relay.ultimoErro = '';
+    avisarEstadoNuvem();
+  }
+
+  async function relayFetch(url, opcoes) {
+    const espera = _relay.bloqueadoAte - Date.now();
+    if (espera > 0) throw new Error(`Nuvem ocupada; nova tentativa em ${Math.ceil(espera / 1000)} s.`);
+    let res;
+    try {
+      res = await fetch(url, opcoes);
+    } catch (err) {
+      registrarFalhaRelay(null, err);
+      throw err;
+    }
+    if (!res.ok) {
+      registrarFalhaRelay(res);
+      throw new Error('Falha ao sincronizar na nuvem (' + res.status + ').');
+    }
+    registrarSucessoRelay();
+    return res;
+  }
+
   async function publishCloudTopic(topic, envelope) {
     const packed = await compressJson(envelope);
-    const res = await fetch(`${CLOUD_RELAY_BASE}/${encodeURIComponent(topic)}`, {
+    await relayFetch(`${CLOUD_RELAY_BASE}/${encodeURIComponent(topic)}`, {
       method: 'POST',
       body: packed
     });
-    if (!res.ok) throw new Error('Falha ao sincronizar na nuvem (' + res.status + ').');
     return true;
+  }
+
+  /** Uma mensagem do relay (da consulta ou da assinatura) → envelope, ou null */
+  async function decodificarMensagem(ev) {
+    if (!ev || ev.event !== 'message') return null;
+    let payloadStr = ev.message || '';
+    // Se o pacote foi grande e o ntfy guardou como anexo, baixa o anexo
+    if ((!payloadStr || (!payloadStr.startsWith('gz:') && !payloadStr.startsWith('raw:'))) && ev.attachment && ev.attachment.url) {
+      try {
+        const attRes = await fetch(ev.attachment.url);
+        if (attRes.ok) payloadStr = (await attRes.text()).trim();
+      } catch (e) {}
+    }
+    if (payloadStr && (payloadStr.startsWith('gz:') || payloadStr.startsWith('raw:') || payloadStr.startsWith('{'))) {
+      return decompressJson(payloadStr);
+    }
+    return null;
   }
 
   async function pollCloudTopic(topic) {
     const url = `${CLOUD_RELAY_BASE}/${encodeURIComponent(topic)}/json?poll=1&since=all`;
-    const res = await fetch(url);
-    if (!res.ok) return [];
+    const res = await relayFetch(url);
     const text = await res.text();
     const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
     const items = [];
     for (const line of lines) {
       try {
         const ev = JSON.parse(line);
-        if (!ev || ev.event !== 'message') continue;
-        let payloadStr = ev.message || '';
-        // Se o pacote foi grande e o ntfy guardou como anexo, baixa o anexo
-        if ((!payloadStr || (!payloadStr.startsWith('gz:') && !payloadStr.startsWith('raw:'))) && ev.attachment && ev.attachment.url) {
-          try {
-            const attRes = await fetch(ev.attachment.url);
-            if (attRes.ok) payloadStr = (await attRes.text()).trim();
-          } catch (e) {}
-        }
-        if (payloadStr && (payloadStr.startsWith('gz:') || payloadStr.startsWith('raw:') || payloadStr.startsWith('{'))) {
-          const decoded = await decompressJson(payloadStr);
-          if (decoded) {
-            items.push({
-              time: ev.time ? new Date(ev.time * 1000).toISOString() : new Date().toISOString(),
-              envelope: decoded
-            });
-          }
+        const decoded = await decodificarMensagem(ev);
+        if (decoded) {
+          items.push({
+            time: ev.time ? new Date(ev.time * 1000).toISOString() : new Date().toISOString(),
+            envelope: decoded
+          });
         }
       } catch (e) { /* ignora mensagem malformada */ }
     }
     return items;
+  }
+
+  /**
+   * Assina um canal: uma conexão aberta (SSE) que chama `aoReceber(envelope)`
+   * a cada mensagem nova. Conta como UMA requisição, em vez de uma a cada
+   * consulta. Se cair, volta sozinha, esperando mais a cada falha.
+   * Devolve a função que encerra a assinatura.
+   */
+  function assinarCanal(topic, aoReceber) {
+    let es = null, parado = false, timer = null, tentativas = 0;
+    const abrir = () => {
+      if (parado || typeof EventSource === 'undefined') return;
+      const espera = _relay.bloqueadoAte - Date.now();
+      if (espera > 0) { timer = setTimeout(abrir, espera + 1000); return; }
+      es = new EventSource(`${CLOUD_RELAY_BASE}/${encodeURIComponent(topic)}/sse`);
+      es.onopen = () => { tentativas = 0; registrarSucessoRelay(); };
+      es.onmessage = async (msg) => {
+        try {
+          const ev = JSON.parse(msg.data);
+          const env = await decodificarMensagem(ev);
+          if (env) aoReceber(env, ev);
+        } catch (e) {}
+      };
+      es.onerror = () => {
+        // Erro de HTTP (429, 5xx) fecha de vez; queda de rede o navegador reabre
+        if (es && es.readyState === EventSource.CLOSED) {
+          es = null;
+          tentativas++;
+          timer = setTimeout(abrir, Math.min(300000, 15000 * tentativas));
+        }
+      };
+    };
+    abrir();
+    return () => {
+      parado = true;
+      clearTimeout(timer);
+      if (es) es.close();
+      es = null;
+    };
+  }
+
+  async function assinarFicha(charId, aoReceber) {
+    if (!charId) return () => {};
+    return assinarCanal('vd_chr_' + (await sha256Short(String(charId))), aoReceber);
+  }
+
+  function assinarMesa(mesaId, aoReceber) {
+    if (!mesaId) return () => {};
+    return assinarCanal('vd_mesa_' + String(mesaId).replace(/[^a-zA-Z0-9_-]/g, ''), aoReceber);
   }
 
   // ==================== LOGIN OAUTH GOOGLE DRIVE + FALLBACK ====================
@@ -636,8 +762,16 @@
   async function saveSheetToDrive(characterObj, options = {}) {
     if (!characterObj || !characterObj.id) throw new Error('Ficha inválida.');
     const user = getUser();
-    const ownerEmail = ((user && user.email) || characterObj.driveOwnerEmail || '').toLowerCase().trim();
+    const userEmail = ((user && user.email) || '').toLowerCase().trim();
+    const donoAnterior = String(characterObj.driveOwnerEmail || '').toLowerCase().trim();
+    const porMestre = options.updatedBy === 'mestre';
+    // O Mestre incluindo a ficha de um jogador na mesa não vira dono dela: a
+    // ficha não vai para o Drive nem para o canal da conta do Mestre.
+    const souDono = !donoAnterior || donoAnterior === userEmail;
+    const ownerEmail = (porMestre && !souDono ? donoAnterior : (userEmail || donoAnterior));
+    const gravarNaConta = !porMestre || souDono;
     const nowIso = new Date().toISOString();
+    const quemSalvou = porMestre ? 'mestre' : 'jogador';
 
     const extraMesa = options.mesaId
       ? { mesaId: options.mesaId, mestreEmail: options.mestreEmail || '', nomeMesa: options.nomeMesa || 'Mesa do Mestre' }
@@ -653,9 +787,10 @@
     ).toLowerCase();
 
     let finalMeta = null;
+    let nuvemFalhou = false;
 
     // 1. Grava o arquivo completo no Google Drive (se autenticado via OAuth)
-    if (hasDriveToken()) {
+    if (hasDriveToken() && gravarNaConta) {
       try {
         const charName = (characterObj.name || '').trim() || 'Personagem Sem Nome';
         const level1 = +characterObj.level1 || 1;
@@ -679,7 +814,8 @@
 
         const fullPayload = Object.assign({}, characterObj, {
           driveUpdatedAt: nowIso,
-          driveOwnerEmail: ownerEmail
+          driveOwnerEmail: ownerEmail,
+          driveLastUpdatedBy: quemSalvou
         });
         const boundary = '-------vd_boundary_' + Date.now().toString(36);
 
@@ -716,16 +852,18 @@
       driveUpdatedAt: effectiveMtime,
       driveModifiedTime: effectiveMtime,
       driveOwnerEmail: ownerEmail,
+      driveLastUpdatedBy: quemSalvou,
       mesasVinculadas: characterObj.mesasVinculadas,
       mesaVinculada: characterObj.mesaVinculada
     });
 
     // 2. Publica também no canal de nuvem da conta Gmail (garante sincronia entre PC e celular mesmo se um deles estiver só no modo rápido)
-    if (ownerEmail) {
+    if (ownerEmail && gravarNaConta) {
       try {
         const userTopic = 'vd_usr_' + (await sha256Short(ownerEmail));
         await publishCloudTopic(userTopic, {
           t: 'sheet_save',
+          updatedBy: quemSalvou,
           charId: characterObj.id,
           fileId: effectiveFileId,
           modifiedTime: effectiveMtime,
@@ -733,6 +871,7 @@
           data: compactCopy
         });
       } catch (err) {
+        nuvemFalhou = true;
         console.warn('Aviso ao publicar no canal da conta na nuvem:', err);
       }
     }
@@ -754,11 +893,14 @@
           data: compactCopy
         });
       } catch (err) {
+        nuvemFalhou = true;
         console.warn('Aviso ao publicar no canal da mesa:', m.mesaId, err);
       }
     }
 
-    return finalMeta || {
+    // `nuvemFalhou`: quem chamou deve tentar de novo mais tarde (ver /dnd)
+    if (finalMeta) return Object.assign({}, finalMeta, { nuvemFalhou });
+    return {
       id: effectiveFileId,
       name: `${characterObj.name || 'Ficha'}.dnd55.json`,
       modifiedTime: effectiveMtime,
@@ -767,7 +909,8 @@
         vdCharId: String(characterObj.id),
         vdMesa: mesaIdProp,
         vdMestre: mestreEmailProp
-      }
+      },
+      nuvemFalhou
     };
   }
 
@@ -778,7 +921,8 @@
     if (!mesaId) return;
     const cleanMesaId = String(mesaId).trim();
     const charId = characterObj && characterObj.id ? String(characterObj.id) : '';
-    if (characterObj) {
+    // Ficha sendo excluída: só avisa a mesa, sem regravar a ficha na conta.
+    if (characterObj && !characterObj._excluindo) {
       const restantes = extractMesasFromCharacter(characterObj).filter(m => m.mesaId !== cleanMesaId);
       characterObj.mesasVinculadas = restantes;
       characterObj.mesaVinculada = restantes.length > 0 ? restantes[restantes.length - 1] : null;
@@ -821,6 +965,7 @@
   async function listMySheets() {
     const user = getUser();
     const resultsMap = new Map();
+    const excluidas = {};
 
     // 1. Busca no Google Drive (se autenticado via OAuth)
     if (hasDriveToken()) {
@@ -850,9 +995,17 @@
           const cid = String(envelope.charId);
           if (envelope.t === 'sheet_delete') {
             resultsMap.delete(cid);
+            excluidas[cid] = envelope.modifiedTime || time;
             return;
           }
           if (!envelope.data) return;
+          // Cópia enviada pelo Mestre (versões antigas do /rpg mandavam a ficha
+          // inteira para a conta do jogador): não é a ficha do jogador.
+          if (envelope.updatedBy === 'mestre' || (!envelope.updatedBy && envelope.data.driveLastUpdatedBy === 'mestre')) return;
+          // Excluída depois desta gravação: não volta.
+          const apagadaEm = excluidas[cid];
+          if (apagadaEm && !(String(envelope.data.editadoEm || '') > apagadaEm)) return;
+          if (apagadaEm) delete excluidas[cid];
           const fid = envelope.fileId || `cloud_${cid}`;
           const mtime = envelope.modifiedTime || time;
           const cloudMeta = {
@@ -874,7 +1027,11 @@
       }
     }
 
-    return Array.from(resultsMap.values());
+    const lista = Array.from(resultsMap.values());
+    // { charId: quando foi excluída } — para os outros aparelhos tirarem a
+    // ficha da lista local também, em vez de reenviá-la.
+    lista.excluidas = excluidas;
+    return lista;
   }
 
   async function listMesaSheets(mesaId) {
@@ -896,6 +1053,10 @@
           return;
         }
         if (!envelope.data) return;
+        // Uma cópia que o Mestre publicou não substitui a que o jogador enviou:
+        // a do jogador é a ficha de verdade (nível, magias, itens).
+        const anterior = resultsMap.get(cid);
+        if (envelope.updatedBy === 'mestre' && anterior && anterior.appProperties && anterior.appProperties.vdBy === 'jogador') return;
         unlinkedMap.delete(cid);
         const fid = envelope.fileId || `cloud_${cid}`;
         const meta = {
@@ -954,18 +1115,18 @@
       if (items.length > 0) {
         const last = items[items.length - 1];
         const env = last.envelope;
-        if (env && env.data) {
-          const mtime = env.modifiedTime || last.time;
-          const meta = {
+        // Este canal só traz o que o Mestre mudou. Versões antigas do /rpg
+        // mandavam a ficha inteira ("master_update"): dela vale só a vida,
+        // e ela não entra no cache como se fosse a ficha.
+        const pacote = env && (env.patch || extrairPacoteDoMestre(env.data));
+        if (pacote) {
+          return {
             id: fileId,
-            name: `${env.data.name || 'Ficha'}.dnd55.json`,
-            modifiedTime: mtime,
+            modifiedTime: env.modifiedTime || last.time,
             trashed: false,
-            appProperties: { vdType: 'ficha_dnd55', vdCharId: charId, vdBy: env.updatedBy || 'mestre' },
-            owners: [{ emailAddress: env.ownerEmail || '' }]
+            appProperties: { vdType: 'ficha_dnd55', vdCharId: charId, vdBy: 'mestre' },
+            patch: pacote
           };
-          _cloudFilesCache.set(fileId, { meta, data: env.data });
-          return meta;
         }
       }
     } catch (e) {}
@@ -1022,109 +1183,55 @@
     throw new Error('Não foi possível baixar a ficha.');
   }
 
+  /**
+   * O Mestre mudou a vida de um personagem no /rpg (dano, cura, temporários,
+   * testes contra a morte). Vai só esse pacote, nunca a ficha inteira: a cópia
+   * que o Mestre guarda pode ser antiga e passaria por cima da do jogador.
+   */
   async function updateLinkedSheetAsMaster(fileId, jsonDados, mesaId) {
     if (!jsonDados) throw new Error('Dados ausentes.');
     const nowIso = new Date().toISOString();
     const charId = String(jsonDados.id || fileId || '').replace(/^cloud_/, '');
     const fid = fileId || `cloud_${charId}`;
-    const user = getUser();
-    const ownerEmail = (jsonDados.driveOwnerEmail || (user && user.email) || '').toLowerCase().trim();
+    const pacote = extrairPacoteDoMestre(jsonDados);
+    if (!pacote) return { id: fid, modifiedTime: null };
 
-    const todasMesas = extractMesasFromCharacter(jsonDados, mesaId ? { mesaId } : null);
-    jsonDados.mesasVinculadas = todasMesas;
-
-    // 1. Se tiver token OAuth e o arquivo existir no Google Drive, atualiza também o arquivo no Drive
+    // 1. No Drive (quando o Mestre tem acesso ao arquivo): lê a versão de lá,
+    //    troca só a vida e grava de volta. O resto da ficha não é tocado.
     if (hasDriveToken() && fid && !String(fid).startsWith('cloud_')) {
       try {
-        const boundary = '-------vd_mestre_' + Date.now().toString(36);
-        const charName = (jsonDados.name || '').trim() || 'Personagem Sem Nome';
-        const level1 = +jsonDados.level1 || 1;
-        const level2 = jsonDados.class2 && jsonDados.class2 !== 'none' ? (+jsonDados.level2 || 0) : 0;
-        const fileName = `${charName} - Nível ${level1 + level2}.dnd55.json`.replace(/[\\/:*?"<>|]+/g, '-');
-        const appProperties = {
-          vdType: 'ficha_dnd55',
-          vdCharId: safeProp(charId, 50),
-          vdMesa: safeProp(todasMesas.map(m => m.mesaId).join(','), 75),
-          vdBy: 'mestre'
-        };
-        const fullPayload = Object.assign({}, jsonDados, {
-          driveUpdatedAt: nowIso,
-          driveModifiedTime: nowIso,
-          driveLastUpdatedBy: 'mestre'
-        });
-        const body = buildMultipartBody({ name: fileName, appProperties }, fullPayload, boundary);
-        await driveFetch(
-          `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fid)}?uploadType=multipart&fields=id,modifiedTime`,
-          { method: 'PATCH', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body }
-        );
+        const mediaRes = await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fid)}?alt=media`);
+        if (mediaRes.ok) {
+          const atual = await mediaRes.json();
+          if (atual && String(atual.id || '') === charId) {
+            const boundary = '-------vd_mestre_' + Date.now().toString(36);
+            const body = buildMultipartBody({}, Object.assign(atual, pacote, { driveHpPeloMestreEm: nowIso }), boundary);
+            await driveFetch(
+              `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fid)}?uploadType=multipart&fields=id,modifiedTime`,
+              { method: 'PATCH', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body }
+            );
+          }
+        }
       } catch (e) {}
     }
 
-    const payload = Object.assign({}, compactCharacterForCloud(jsonDados), {
-      driveFileId: fid,
-      driveUpdatedAt: nowIso,
-      driveModifiedTime: nowIso,
-      driveLastUpdatedBy: 'mestre',
-      mesasVinculadas: todasMesas
-    });
-
-    // 2. Publica no canal individual da ficha (para atualizar a tela do jogador ao vivo)
+    // 2. Canal individual da ficha: a tela do jogador aplica só a vida.
     if (charId) {
       try {
         const charTopic = 'vd_chr_' + (await sha256Short(charId));
         await publishCloudTopic(charTopic, {
-          t: 'master_update',
+          t: 'master_hp',
           charId,
           fileId: fid,
           mesaId: mesaId || '',
           modifiedTime: nowIso,
           updatedBy: 'mestre',
-          data: payload
+          patch: pacote
         });
       } catch (e) {}
     }
 
-    // 3. Publica no canal da conta dona da ficha (para sincronizar todos os dispositivos do jogador/mestre)
-    if (ownerEmail) {
-      try {
-        const userTopic = 'vd_usr_' + (await sha256Short(ownerEmail));
-        await publishCloudTopic(userTopic, {
-          t: 'sheet_save',
-          charId,
-          fileId: fid,
-          modifiedTime: nowIso,
-          ownerEmail,
-          data: payload
-        });
-      } catch (e) {}
-    }
-
-    // 4. Publica no canal de TODAS as mesas às quais esta ficha pertence
-    for (const m of todasMesas) {
-      if (!m || !m.mesaId) continue;
-      try {
-        const mesaTopic = 'vd_mesa_' + String(m.mesaId).replace(/[^a-zA-Z0-9_-]/g, '');
-        await publishCloudTopic(mesaTopic, {
-          t: 'mesa_sheet',
-          mesaId: m.mesaId,
-          charId,
-          fileId: fid,
-          modifiedTime: nowIso,
-          updatedBy: 'mestre',
-          ownerEmail,
-          data: payload
-        });
-      } catch (e) {}
-    }
-
-    const meta = {
-      id: fid,
-      name: `${jsonDados.name || 'Ficha'}.dnd55.json`,
-      modifiedTime: nowIso,
-      appProperties: { vdType: 'ficha_dnd55', vdCharId: charId, vdMesa: String(mesaId || ''), vdBy: 'mestre' }
-    };
-    _cloudFilesCache.set(fid, { meta, data: payload });
-    return meta;
+    return { id: fid, modifiedTime: nowIso, patch: pacote };
   }
 
   async function deleteFile(fileId, charId = '') {
@@ -1143,14 +1250,27 @@
         });
       } catch (e) {}
     }
-    if (hasDriveToken() && !String(fileId).startsWith('cloud_')) {
-      try {
-        await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json; charset=UTF-8' },
-          body: JSON.stringify({ trashed: true })
-        });
-      } catch (e) {}
+    if (hasDriveToken()) {
+      // Todas as cópias desta ficha no Drive (pode haver mais de uma, de
+      // aparelhos que criaram o arquivo antes de saber o id do outro).
+      const ids = new Set();
+      if (!String(fileId).startsWith('cloud_')) ids.add(fileId);
+      if (cid) {
+        try {
+          const q = `appProperties has { key='vdCharId' and value='${safeProp(cid, 50).replace(/'/g, "\\'")}' } and trashed = false`;
+          const res = await driveFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id)&pageSize=20`);
+          if (res.ok) ((await res.json()).files || []).forEach(f => ids.add(f.id));
+        } catch (e) {}
+      }
+      for (const id of ids) {
+        try {
+          await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+            body: JSON.stringify({ trashed: true })
+          });
+        } catch (e) {}
+      }
     }
   }
 
@@ -1218,6 +1338,9 @@
     updateLinkedSheetAsMaster,
     deleteFile,
     saveMasterSessionToDrive,
-    loadMasterSessionFromDrive
+    loadMasterSessionFromDrive,
+    assinarFicha,
+    assinarMesa,
+    estadoNuvem
   };
 })();

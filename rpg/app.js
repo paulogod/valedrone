@@ -676,12 +676,11 @@ function agendarEnvioFichaMestre(i) {
   const timer = setTimeout(async () => {
     _enviosMestrePendentes.delete(fileId);
     try {
-      const res = await window.VDGoogleDrive.updateLinkedSheetAsMaster(fileId, f.json, state.mesa.id);
-      const atual = state.fichas.find(x => x.driveFileId === fileId);
-      if (atual && res && res.modifiedTime) {
-        atual.driveModifiedTime = res.modifiedTime;
-        salvarFichas();
-      }
+      // Vai só a vida (PV, temporários, testes contra a morte). O horário da
+      // ficha guardada aqui continua o da última versão que o jogador enviou:
+      // marcar o envio do Mestre como "mais novo" fazia o painel ignorar a
+      // próxima atualização do jogador (subir de nível, por exemplo).
+      await window.VDGoogleDrive.updateLinkedSheetAsMaster(fileId, f.json, state.mesa.id);
     } catch (err) {
       console.warn('Não foi possível sincronizar alteração com o Drive do jogador:', err);
     }
@@ -719,7 +718,8 @@ async function sincronizarMesaComDrive(silencioso = false) {
       if (f.driveFileId && !mapaPorFileId.has(f.driveFileId)) {
         try {
           const meta = await window.VDGoogleDrive.getFileMeta(f.driveFileId);
-          if (meta && !meta.trashed) mapaPorFileId.set(meta.id, meta);
+          // `patch` é o próprio envio de vida do Mestre, não uma ficha nova
+          if (meta && !meta.trashed && !meta.patch) mapaPorFileId.set(meta.id, meta);
         } catch (e) { /* arquivo removido ou inacessível */ }
       }
     }
@@ -1201,12 +1201,30 @@ function agendarBackupSessaoMestre() {
     }
   } catch (e) {}
 
-  // Sincronização contínua em background a cada 8 segundos quando logado
+  // Fichas dos jogadores chegam pela assinatura do canal da mesa (uma conexão
+  // aberta). A consulta a cada 8 s, somada à dos jogadores no mesmo Wi-Fi,
+  // estourava o limite do serviço de nuvem e a mesa parava de sincronizar.
+  let pararAssinaturaMesa = null, mesaAssinada = null, sincAgendada = null;
+  const sincronizarLogo = () => {
+    clearTimeout(sincAgendada);
+    sincAgendada = setTimeout(() => sincronizarMesaComDrive(true), 1500);   // vários envios seguidos = uma leitura
+  };
+  const acompanharMesa = () => {
+    const logado = window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn() && window.VDGoogleDrive.assinarMesa;
+    const alvo = logado && state.mesa && state.mesa.id ? state.mesa.id : null;
+    if (alvo === mesaAssinada) return;
+    if (pararAssinaturaMesa) pararAssinaturaMesa();
+    mesaAssinada = alvo;
+    pararAssinaturaMesa = alvo ? window.VDGoogleDrive.assinarMesa(alvo, sincronizarLogo) : null;
+  };
+  setInterval(acompanharMesa, 10000);   // só confere se trocou de mesa (sem rede)
+  setTimeout(acompanharMesa, 1000);
+  // Reserva, caso a assinatura caia
   setInterval(() => {
     if (document.visibilityState === 'visible' && window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn()) {
       sincronizarMesaComDrive(true);
     }
-  }, 8000);
+  }, 3 * 60 * 1000);
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn()) {
