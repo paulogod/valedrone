@@ -14014,25 +14014,66 @@ async function sincronizarFichasJogadorComDrive(silencioso = false) {
     // 2. Envia fichas salvas localmente que ainda não estão no Google Drive (ou que só tinham ID temporário),
     //    e as que estão mais novas aqui do que na nuvem (corrige a cópia antiga de lá)
     const temTokenOAuth = window.VDGoogleDrive.hasDriveToken && window.VDGoogleDrive.hasDriveToken();
+    const agoraMs = Date.now();
+    const SEIS_HORAS_MS = 6 * 3600 * 1000;
     for (let i = 0; i < savedList.length; i++) {
       const c = savedList[i];
       const precisaSubir = !c.driveFileId || reenviar.has(c.id) || (temTokenOAuth && String(c.driveFileId).startsWith("cloud_"));
+      const mesasDaFicha = obterMesasDaFicha(c);
       if (precisaSubir && temConteudo(c)) {
         try {
           const res = await window.VDGoogleDrive.saveSheetToDrive(c, { updatedBy: "jogador" });
           if (res && res.id) {
             c.driveFileId = res.id;
             c.driveModifiedTime = res.modifiedTime;
+            if (mesasDaFicha.length > 0 && !res.nuvemFalhou) {
+              c._ultimoEnvioMesaEm = new Date().toISOString();
+            }
             if (character && character.id === c.id) {
               character.driveFileId = res.id;
               character.driveModifiedTime = res.modifiedTime;
+              if (c._ultimoEnvioMesaEm) character._ultimoEnvioMesaEm = c._ultimoEnvioMesaEm;
             }
             enviadas++;
           }
         } catch (e) {
           console.warn("Erro ao enviar ficha local para o Drive:", e);
         }
+      } else if (mesasDaFicha.length > 0 && temConteudo(c) && window.VDGoogleDrive.republishSheetToMesas) {
+        // O relay de nuvem guarda mensagens por ~12h: ao abrir o /dnd em um novo dia
+        // ou clicar em Sincronizar, renova a ficha na mesa para o Mestre receber.
+        const ultimoEnvioMs = c._ultimoEnvioMesaEm ? Date.parse(c._ultimoEnvioMesaEm) : 0;
+        if (!silencioso || !ultimoEnvioMs || (agoraMs - ultimoEnvioMs) > SEIS_HORAS_MS) {
+          try {
+            const okMesa = await window.VDGoogleDrive.republishSheetToMesas(c, "jogador");
+            if (okMesa) {
+              c._ultimoEnvioMesaEm = new Date().toISOString();
+              if (character && character.id === c.id) character._ultimoEnvioMesaEm = c._ultimoEnvioMesaEm;
+            }
+          } catch (e) {}
+        }
       }
+    }
+
+    // 3. Se esta conta também é Mestre no /rpg, recupera as mesas dela da nuvem/Drive
+    //    (permite enxergar todas as mesas do Mestre mesmo em guia anônima ou outro aparelho)
+    if (typeof window.VDGoogleDrive.loadMasterSessionFromDrive === "function") {
+      try {
+        const sessaoMestre = await window.VDGoogleDrive.loadMasterSessionFromDrive();
+        const userAtual = window.VDGoogleDrive.getUser && window.VDGoogleDrive.getUser();
+        const emailAtual = (userAtual && userAtual.email) || "";
+        if (sessaoMestre && Array.isArray(sessaoMestre.mesas)) {
+          sessaoMestre.mesas.forEach(m => {
+            if (m && m.id) {
+              registrarMesaConhecidaDnd({
+                mesaId: m.id,
+                nomeMesa: m.nome || "Minha Mesa (/rpg)",
+                mestreEmail: emailAtual
+              }, false);
+            }
+          });
+        }
+      } catch (e) {}
     }
 
     localStorage.setItem("dnd55_saved_characters", JSON.stringify(savedList));

@@ -103,6 +103,7 @@ function salvarFichas() {
   try { localStorage.setItem(FICHAS_KEY, JSON.stringify(state.fichas)); }
   catch(e) { console.error('Fichas não salvas:', e); }
   if (typeof salvarEstadoNaMesaAtual === 'function') salvarEstadoNaMesaAtual();
+  if (typeof agendarBackupSessaoMestre === 'function') agendarBackupSessaoMestre();
 }
 state.fichas = carregarFichas();
 
@@ -401,7 +402,8 @@ function carregarConfigMesa() {
   } catch (e) {}
   const novo = {
     id: 'mesa_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-    nome: 'Mesa ValeDrone RPG'
+    nome: 'Mesa ValeDrone RPG',
+    _padraoInicial: true
   };
   try { localStorage.setItem(MESA_KEY, JSON.stringify(novo)); } catch (e) {}
   return novo;
@@ -443,8 +445,75 @@ function carregarListaMesasRpg(mesaInicial) {
 }
 
 function salvarConfigMesa() {
+  if (state.mesa && state.mesa._padraoInicial && state.mesa.nome && state.mesa.nome !== 'Mesa ValeDrone RPG') {
+    delete state.mesa._padraoInicial;
+  }
   try { localStorage.setItem(MESA_KEY, JSON.stringify(state.mesa)); } catch (e) {}
   salvarEstadoNaMesaAtual();
+  if (typeof agendarBackupSessaoMestre === 'function') agendarBackupSessaoMestre();
+}
+
+function mesaEhPadraoVazia(m) {
+  if (!m) return true;
+  const nome = String(m.nome || '').trim();
+  const semDados = (!m.fichas || m.fichas.length === 0)
+    && (!m.entities || m.entities.length === 0)
+    && (!m.notes || !m.notes.trim())
+    && (!m.diario || m.diario.length === 0);
+  return semDados && (m._padraoInicial || nome === 'Mesa ValeDrone RPG' || !nome);
+}
+
+function abrirOuRecuperarMesaPorEntrada(rawInput) {
+  const txt = String(rawInput || '').trim();
+  if (!txt) return false;
+  let mesaId = '';
+  let nomeMesa = '';
+  try {
+    if (txt.includes('mesa=')) {
+      const u = new URL(txt, window.location.origin);
+      mesaId = (u.searchParams.get('mesa') || '').trim();
+      nomeMesa = (u.searchParams.get('nome') || '').trim();
+    }
+  } catch (e) {}
+  if (!mesaId) {
+    const m = txt.match(/mesa_[a-zA-Z0-9_-]+/);
+    if (m) mesaId = m[0];
+    else if (/^[\w-]{4,50}$/.test(txt)) mesaId = txt;
+  }
+  if (!mesaId) {
+    if (typeof avisoRapido === 'function') avisoRapido('Link ou código de mesa inválido.', 'dif');
+    return false;
+  }
+  if (!nomeMesa) {
+    const existente = (state.mesas || []).find(m => m.id === mesaId);
+    nomeMesa = (existente && existente.nome) || prompt('Nome desta Mesa / Campanha:', 'Mesa Recuperada') || 'Mesa Recuperada';
+  }
+  salvarEstadoNaMesaAtual();
+  const idx = (state.mesas || []).findIndex(m => m.id === mesaId);
+  if (idx >= 0) {
+    if (nomeMesa) state.mesas[idx].nome = nomeMesa;
+  } else {
+    // Se só havia a mesa padrão vazia, substitui por esta mesa recuperada
+    if (state.mesas.length === 1 && mesaEhPadraoVazia(state.mesas[0])) {
+      state.mesas = [];
+    }
+    state.mesas.push({
+      id: mesaId,
+      nome: nomeMesa.trim() || 'Mesa Recuperada',
+      fichas: [],
+      entities: [],
+      notes: '',
+      currentTurn: 0,
+      round: 1,
+      turnoId: null,
+      registro: [],
+      diario: []
+    });
+  }
+  state.mesa = { id: '', nome: '' };
+  trocarMesaAtivaRpg(mesaId);
+  agendarBackupSessaoMestre(true);
+  return true;
 }
 
 function salvarEstadoNaMesaAtual() {
@@ -487,6 +556,7 @@ function trocarMesaAtivaRpg(novoId) {
   saveData();
   renderAll();
   atualizarPainelMesaOnline();
+  if (typeof _acompanharMesaAtual === 'function') _acompanharMesaAtual();
   if (window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn()) {
     sincronizarMesaComDrive(true);
   }
@@ -1018,18 +1088,23 @@ async function abrirModalMinhasFichasMestre() {
   };
 }
 
-function agendarBackupSessaoMestre() {
+function agendarBackupSessaoMestre(imediato = false) {
   if (!window.VDGoogleDrive || !window.VDGoogleDrive.isLoggedIn()) return;
+  if (_restaurandoSessaoMestre) return;
+  // Não sobrescreve a nuvem com a mesa padrão vazia de uma guia anônima recém-aberta
+  if (state.mesas && state.mesas.length === 1 && mesaEhPadraoVazia(state.mesas[0])) return;
   clearTimeout(_masterDriveTimer);
   _masterDriveTimer = setTimeout(async () => {
     try {
+      salvarEstadoNaMesaAtual();
       await window.VDGoogleDrive.saveMasterSessionToDrive({
-        mesa: state.mesa,
+        mesa: { id: state.mesa.id, nome: state.mesa.nome },
         mesas: state.mesas,
         entities: state.entities,
         notes: state.notes,
         currentTurn: state.currentTurn,
         round: state.round,
+        turnoId: state.turnoId,
         registro: state.registro,
         diario: state.diario,
         fichas: state.fichas,
@@ -1037,17 +1112,162 @@ function agendarBackupSessaoMestre() {
         encontros: typeof enc !== 'undefined' ? enc.salvos : []
       });
     } catch (e) { /* silencioso em background */ }
-  }, 4000);
+  }, imediato ? 300 : 2500);
+}
+
+let _restaurandoSessaoMestre = false;
+let _sessaoMestreRestauradaEmail = '';
+let _acompanharMesaAtual = null;
+
+/**
+ * Carrega da conta Google Drive / Nuvem todas as mesas e dados salvos do Mestre.
+ * Resolve o caso de abrir em guia anônima ou outro aparelho (onde o localStorage
+ * só teria a mesa padrão vazia "Mesa ValeDrone RPG").
+ */
+async function restaurarSessaoMestreDoDrive(silencioso = true) {
+  if (!window.VDGoogleDrive || !window.VDGoogleDrive.isLoggedIn()) return false;
+  const user = window.VDGoogleDrive.getUser();
+  const email = (user && user.email) || '';
+  if (_restaurandoSessaoMestre) return false;
+  if (silencioso && email && _sessaoMestreRestauradaEmail === email) return false;
+  _restaurandoSessaoMestre = true;
+
+  try {
+    const remota = await window.VDGoogleDrive.loadMasterSessionFromDrive();
+    if (email) _sessaoMestreRestauradaEmail = email;
+
+    const mesasRemotas = (remota && Array.isArray(remota.mesas) && remota.mesas.length > 0)
+      ? remota.mesas.filter(m => m && m.id)
+      : [];
+
+    if (mesasRemotas.length === 0) {
+      // Nenhum backup remoto ainda: se este navegador já tem mesas reais, sobe agora!
+      _restaurandoSessaoMestre = false;
+      if (!(state.mesas.length === 1 && mesaEhPadraoVazia(state.mesas[0]))) {
+        agendarBackupSessaoMestre(true);
+      }
+      return false;
+    }
+
+    salvarEstadoNaMesaAtual();
+    const localSoPadraoVazio = state.mesas.length === 1 && mesaEhPadraoVazia(state.mesas[0]);
+
+    if (localSoPadraoVazio) {
+      state.mesas = mesasRemotas.map(m => ({
+        id: m.id,
+        nome: m.nome || 'Mesa ValeDrone RPG',
+        fichas: Array.isArray(m.fichas) ? m.fichas : [],
+        entities: Array.isArray(m.entities) ? m.entities : [],
+        notes: typeof m.notes === 'string' ? m.notes : '',
+        currentTurn: m.currentTurn || 0,
+        round: m.round || 1,
+        turnoId: m.turnoId ?? null,
+        registro: Array.isArray(m.registro) ? m.registro : [],
+        diario: Array.isArray(m.diario) ? m.diario : []
+      }));
+      const alvoId = (remota.mesa && remota.mesa.id && state.mesas.some(m => m.id === remota.mesa.id))
+        ? remota.mesa.id
+        : state.mesas[0].id;
+      const alvo = state.mesas.find(m => m.id === alvoId) || state.mesas[0];
+      state.mesa = { id: alvo.id, nome: alvo.nome };
+      state.fichas = Array.isArray(alvo.fichas) ? alvo.fichas : [];
+      state.entities = Array.isArray(alvo.entities) ? alvo.entities : [];
+      state.notes = alvo.notes || '';
+      state.currentTurn = alvo.currentTurn || 0;
+      state.round = alvo.round || 1;
+      state.turnoId = alvo.turnoId ?? null;
+      state.registro = Array.isArray(alvo.registro) ? alvo.registro : [];
+      state.diario = Array.isArray(alvo.diario) ? alvo.diario : [];
+
+      if (Array.isArray(remota.bestiario) && remota.bestiario.length > 0 && typeof bst !== 'undefined' && (!bst.meus || bst.meus.length === 0)) {
+        bst.meus = remota.bestiario;
+        if (typeof salvarBestiario === 'function') salvarBestiario();
+        if (typeof renderBestiario === 'function') renderBestiario();
+      }
+      if (Array.isArray(remota.encontros) && remota.encontros.length > 0 && typeof enc !== 'undefined' && (!enc.salvos || enc.salvos.length === 0)) {
+        enc.salvos = remota.encontros;
+        if (typeof salvarEncontros === 'function') salvarEncontros();
+        if (typeof renderTabela === 'function') renderTabela();
+      }
+    } else {
+      // Mescla mesas remotas com as locais sem perder nenhuma
+      let adicionou = false;
+      mesasRemotas.forEach(mr => {
+        const idx = state.mesas.findIndex(m => m.id === mr.id);
+        if (idx < 0) {
+          state.mesas.push({
+            id: mr.id,
+            nome: mr.nome || 'Mesa ValeDrone RPG',
+            fichas: Array.isArray(mr.fichas) ? mr.fichas : [],
+            entities: Array.isArray(mr.entities) ? mr.entities : [],
+            notes: typeof mr.notes === 'string' ? mr.notes : '',
+            currentTurn: mr.currentTurn || 0,
+            round: mr.round || 1,
+            turnoId: mr.turnoId ?? null,
+            registro: Array.isArray(mr.registro) ? mr.registro : [],
+            diario: Array.isArray(mr.diario) ? mr.diario : []
+          });
+          adicionou = true;
+        } else {
+          const loc = state.mesas[idx];
+          if ((!loc.fichas || loc.fichas.length === 0) && Array.isArray(mr.fichas) && mr.fichas.length > 0) {
+            loc.fichas = mr.fichas;
+            if (loc.id === state.mesa.id) state.fichas = mr.fichas;
+          }
+          if ((!loc.notes || !loc.notes.trim()) && mr.notes) {
+            loc.notes = mr.notes;
+            if (loc.id === state.mesa.id) state.notes = mr.notes;
+          }
+        }
+      });
+      if (adicionou && mesaEhPadraoVazia(state.mesas.find(m => m.id === state.mesa.id))) {
+        const primeiraReal = state.mesas.find(m => !mesaEhPadraoVazia(m));
+        if (primeiraReal) {
+          state.mesa = { id: primeiraReal.id, nome: primeiraReal.nome };
+          state.fichas = primeiraReal.fichas || [];
+          state.entities = primeiraReal.entities || [];
+          state.notes = primeiraReal.notes || '';
+        }
+      }
+    }
+
+    try {
+      localStorage.setItem(MESA_KEY, JSON.stringify(state.mesa));
+      localStorage.setItem(MESAS_LISTA_KEY, JSON.stringify(state.mesas));
+      localStorage.setItem(FICHAS_KEY, JSON.stringify(state.fichas));
+    } catch (e) {}
+
+    renderAll();
+    atualizarPainelMesaOnline();
+    if (typeof _acompanharMesaAtual === 'function') _acompanharMesaAtual();
+    if (localSoPadraoVazio && typeof avisoRapido === 'function') {
+      avisoRapido(`☁️ Mesa "${state.mesa.nome}" restaurada da sua conta (${state.mesas.length} mesa(s)).`, 'neutro');
+    }
+    return true;
+  } catch (err) {
+    console.warn('Aviso ao restaurar sessão do Mestre:', err);
+    return false;
+  } finally {
+    _restaurandoSessaoMestre = false;
+  }
 }
 
 (function iniciarMesaOnlineRpg() {
   atualizarPainelMesaOnline();
 
-  window.addEventListener('vd-google-auth-changed', () => {
+  const aoLogarOuIniciar = async (silencioso = true) => {
     atualizarPainelMesaOnline();
     if (window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn()) {
-      sincronizarMesaComDrive(true);
+      await restaurarSessaoMestreDoDrive(silencioso);
+      if (typeof _acompanharMesaAtual === 'function') _acompanharMesaAtual();
+      await sincronizarMesaComDrive(silencioso);
     }
+  };
+
+  window.addEventListener('vd-google-auth-changed', () => {
+    const logado = window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn();
+    if (!logado) _sessaoMestreRestauradaEmail = '';
+    aoLogarOuIniciar(true);
   });
 
   const selMesa = document.getElementById('mesaSelectRpg');
@@ -1060,6 +1280,14 @@ function agendarBackupSessaoMestre() {
   const criarMesaBtn = document.getElementById('mesaCriarNovaBtn');
   if (criarMesaBtn) {
     criarMesaBtn.addEventListener('click', () => criarNovaMesaRpg());
+  }
+
+  const abrirMesaBtn = document.getElementById('mesaAbrirExistenteBtn');
+  if (abrirMesaBtn) {
+    abrirMesaBtn.addEventListener('click', () => {
+      const entrada = prompt('Cole o Link de Convite da sua mesa (ex: https://valedrone.com.br/dnd/?mesa=...) ou o código da mesa:');
+      if (entrada) abrirOuRecuperarMesaPorEntrada(entrada);
+    });
   }
 
   const delMesaBtn = document.getElementById('mesaExcluirAtualBtn');
@@ -1082,8 +1310,8 @@ function agendarBackupSessaoMestre() {
     loginBtn.addEventListener('click', async () => {
       try {
         await window.VDGoogleDrive.login({ prompt: 'select_account' });
-        atualizarPainelMesaOnline();
-        sincronizarMesaComDrive(false);
+        _sessaoMestreRestauradaEmail = '';
+        await aoLogarOuIniciar(false);
       } catch (err) {
         if (typeof avisoRapido === 'function') avisoRapido(err.message || 'Não foi possível entrar.', 'dif');
       }
@@ -1162,7 +1390,10 @@ function agendarBackupSessaoMestre() {
 
   const syncBtn = document.getElementById('mesaSincronizarBtn');
   if (syncBtn) {
-    syncBtn.addEventListener('click', () => sincronizarMesaComDrive(false));
+    syncBtn.addEventListener('click', async () => {
+      await restaurarSessaoMestreDoDrive(false);
+      await sincronizarMesaComDrive(false);
+    });
   }
 
   const vincularIdBtn = document.getElementById('mesaVincularIdBtn');
@@ -1189,9 +1420,13 @@ function agendarBackupSessaoMestre() {
     });
   }
 
-  // Se o Mestre abriu um link direto de ficha (?fichaDrive=<fileId>)
+  // Se o Mestre abriu um link direto de mesa (?mesa=<id>) ou de ficha (?fichaDrive=<fileId>)
   try {
     const params = new URLSearchParams(window.location.search);
+    const mesaUrl = params.get('mesa');
+    if (mesaUrl) {
+      abrirOuRecuperarMesaPorEntrada(window.location.href);
+    }
     const fichaDrive = params.get('fichaDrive');
     if (fichaDrive) {
       document.getElementById('tab-fichas').click();
@@ -1217,6 +1452,7 @@ function agendarBackupSessaoMestre() {
     mesaAssinada = alvo;
     pararAssinaturaMesa = alvo ? window.VDGoogleDrive.assinarMesa(alvo, sincronizarLogo) : null;
   };
+  _acompanharMesaAtual = acompanharMesa;
   setInterval(acompanharMesa, 10000);   // só confere se trocou de mesa (sem rede)
   setTimeout(acompanharMesa, 1000);
   // Reserva, caso a assinatura caia
@@ -1233,7 +1469,7 @@ function agendarBackupSessaoMestre() {
   });
 
   if (window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn()) {
-    setTimeout(() => sincronizarMesaComDrive(true), 600);
+    setTimeout(() => aoLogarOuIniciar(true), 400);
   }
 })();
 

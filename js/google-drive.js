@@ -1234,6 +1234,51 @@
     return { id: fid, modifiedTime: nowIso, patch: pacote };
   }
 
+  /**
+   * Republica uma ficha já salva apenas nos canais das mesas às quais ela está vinculada.
+   * Útil para renovar a presença da ficha no relay (que expira após ~12h) sem regravar no Drive.
+   */
+  async function republishSheetToMesas(characterObj, updatedBy = 'jogador') {
+    if (!characterObj || !characterObj.id) return false;
+    const todasMesas = extractMesasFromCharacter(characterObj);
+    if (!todasMesas.length) return false;
+    const user = getUser();
+    const ownerEmail = String(characterObj.driveOwnerEmail || (user && user.email) || '').toLowerCase().trim();
+    const effectiveFileId = characterObj.driveFileId || `cloud_${characterObj.id}`;
+    const effectiveMtime = characterObj.driveModifiedTime || characterObj.driveUpdatedAt || characterObj.editadoEm || new Date().toISOString();
+    const compactCopy = Object.assign({}, compactCharacterForCloud(characterObj), {
+      driveFileId: effectiveFileId,
+      driveUpdatedAt: effectiveMtime,
+      driveModifiedTime: effectiveMtime,
+      driveOwnerEmail: ownerEmail,
+      driveLastUpdatedBy: updatedBy,
+      mesasVinculadas: todasMesas,
+      mesaVinculada: todasMesas[todasMesas.length - 1]
+    });
+    let ok = true;
+    for (const m of todasMesas) {
+      if (!m || !m.mesaId) continue;
+      try {
+        const mesaTopic = 'vd_mesa_' + String(m.mesaId).replace(/[^a-zA-Z0-9_-]/g, '');
+        await publishCloudTopic(mesaTopic, {
+          t: 'mesa_sheet',
+          mesaId: m.mesaId,
+          mestreEmail: m.mestreEmail || '',
+          charId: characterObj.id,
+          fileId: effectiveFileId,
+          modifiedTime: effectiveMtime,
+          updatedBy,
+          ownerEmail,
+          data: compactCopy
+        });
+      } catch (err) {
+        ok = false;
+        console.warn('Aviso ao republicar ficha no canal da mesa:', m.mesaId, err);
+      }
+    }
+    return ok;
+  }
+
   async function deleteFile(fileId, charId = '') {
     if (!fileId) return;
     _cloudFilesCache.delete(fileId);
@@ -1274,14 +1319,23 @@
     }
   }
 
+  let _ultimoHashMesasMestre = '';
+
   async function saveMasterSessionToDrive(sessionPayload) {
     const user = getUser();
     if (!user || !user.email) return null;
+    const nowIso = new Date().toISOString();
+    const payload = Object.assign({}, sessionPayload, {
+      savedAt: nowIso,
+      mestreEmail: user.email
+    });
+
+    // 1. Grava sessão completa no Google Drive (se autenticado via OAuth)
     if (hasDriveToken()) {
       try {
         const folderId = await ensureFolder();
         const q = "appProperties has { key='vdType' and value='rpg_master_session' } and trashed = false";
-        const searchRes = await driveFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=5`);
+        const searchRes = await driveFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=5`);
         let existingId = null;
         if (searchRes.ok) {
           const d = await searchRes.json();
@@ -1291,23 +1345,187 @@
         const fileName = 'RPG Master - Sessão e Mesa.json';
         const appProperties = { vdType: 'rpg_master_session' };
         if (existingId) {
-          const body = buildMultipartBody({ name: fileName, appProperties }, sessionPayload, boundary);
+          const body = buildMultipartBody({ name: fileName, appProperties }, payload, boundary);
           await driveFetch(`https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingId)}?uploadType=multipart&fields=id,modifiedTime`, {
             method: 'PATCH', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body
           });
         } else {
-          const body = buildMultipartBody({ name: fileName, mimeType: 'application/json', parents: [folderId], appProperties }, sessionPayload, boundary);
+          const body = buildMultipartBody({ name: fileName, mimeType: 'application/json', parents: [folderId], appProperties }, payload, boundary);
           await driveFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime', {
             method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body
           });
         }
-      } catch (e) {}
+      } catch (e) {
+        console.warn('Aviso ao salvar sessão do Mestre no Drive:', e);
+      }
     }
-    return { ok: true };
+
+    // 2. Publica índice leve das mesas do Mestre na nuvem (funciona entre dispositivos e guia anônima)
+    try {
+      const mesasResumo = (Array.isArray(payload.mesas) ? payload.mesas : [])
+        .filter(m => m && m.id)
+        .map(m => ({ id: String(m.id).trim(), nome: String(m.nome || 'Mesa ValeDrone RPG').trim() }));
+      if (payload.mesa && payload.mesa.id && !mesasResumo.some(m => m.id === payload.mesa.id)) {
+        mesasResumo.push({ id: String(payload.mesa.id).trim(), nome: String(payload.mesa.nome || 'Mesa ValeDrone RPG').trim() });
+      }
+      const activeMesaId = (payload.mesa && payload.mesa.id) || (mesasResumo[0] && mesasResumo[0].id) || '';
+      const assinatura = JSON.stringify({ activeMesaId, mesasResumo });
+      if (mesasResumo.length > 0 && assinatura !== _ultimoHashMesasMestre) {
+        const masterTopic = 'vd_mestre_' + (await sha256Short(user.email));
+        await publishCloudTopic(masterTopic, {
+          t: 'master_mesas',
+          savedAt: nowIso,
+          mestreEmail: user.email,
+          activeMesaId,
+          mesas: mesasResumo
+        });
+        _ultimoHashMesasMestre = assinatura;
+      }
+    } catch (e) {
+      console.warn('Aviso ao publicar índice de mesas do Mestre na nuvem:', e);
+    }
+
+    return { ok: true, savedAt: nowIso };
   }
 
   async function loadMasterSessionFromDrive() {
-    return null;
+    const user = getUser();
+    if (!user || !user.email) return null;
+
+    let driveSession = null;
+    let cloudIndex = null;
+
+    // 1. Lê sessão completa do Google Drive
+    if (hasDriveToken()) {
+      try {
+        const q = "appProperties has { key='vdType' and value='rpg_master_session' } and trashed = false";
+        const searchRes = await driveFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=5`);
+        if (searchRes.ok) {
+          const d = await searchRes.json();
+          if (d.files && d.files[0]) {
+            const mediaRes = await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(d.files[0].id)}?alt=media`);
+            if (mediaRes.ok) {
+              const parsed = await mediaRes.json();
+              if (parsed && typeof parsed === 'object') {
+                driveSession = parsed;
+                if (!driveSession.savedAt && d.files[0].modifiedTime) {
+                  driveSession.savedAt = d.files[0].modifiedTime;
+                }
+              }
+            }
+          }
+        }
+      } catch (e) {
+        console.warn('Aviso ao carregar sessão do Mestre do Drive:', e);
+      }
+    }
+
+    // 2. Lê índice de mesas do Mestre no canal de nuvem da conta
+    try {
+      const masterTopic = 'vd_mestre_' + (await sha256Short(user.email));
+      const items = await pollCloudTopic(masterTopic);
+      for (let i = items.length - 1; i >= 0; i--) {
+        const env = items[i] && items[i].envelope;
+        if (env && env.t === 'master_mesas' && Array.isArray(env.mesas) && env.mesas.length > 0) {
+          cloudIndex = env;
+          break;
+        }
+      }
+    } catch (e) {
+      console.warn('Aviso ao carregar mesas do Mestre na nuvem:', e);
+    }
+
+    // 3. Fallback: se ainda não encontrou mesas salvas, procura mesas vinculadas às fichas no Drive
+    const mesasDescobertas = [];
+    if (!driveSession && !cloudIndex && hasDriveToken()) {
+      try {
+        const q = "appProperties has { key='vdType' and value='ficha_dnd55' } and trashed = false";
+        const res = await driveFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,appProperties)&pageSize=50`);
+        if (res.ok) {
+          const d = await res.json();
+          const idsVistos = new Set();
+          (d.files || []).forEach(f => {
+            const props = f.appProperties || {};
+            const mestreProp = String(props.vdMestre || '').toLowerCase().trim();
+            if (mestreProp && mestreProp !== user.email) return;
+            String(props.vdMesa || '').split(',').map(s => s.trim()).filter(Boolean).forEach(mid => {
+              if (!idsVistos.has(mid)) {
+                idsVistos.add(mid);
+                mesasDescobertas.push({ id: mid, nome: 'Mesa Recuperada (' + mid.slice(-4) + ')' });
+              }
+            });
+          });
+        }
+      } catch (e) {}
+    }
+
+    if (!driveSession && !cloudIndex && mesasDescobertas.length === 0) return null;
+
+    // Mescla todas as mesas encontradas preservando o conteúdo completo vindo do Drive
+    const mapaMesas = new Map();
+    const adicionarMesa = (m) => {
+      if (!m || !m.id) return;
+      const id = String(m.id).trim();
+      if (!id) return;
+      const prev = mapaMesas.get(id) || {};
+      mapaMesas.set(id, Object.assign({
+        id,
+        nome: String(m.nome || prev.nome || 'Mesa ValeDrone RPG').trim(),
+        fichas: Array.isArray(m.fichas) ? m.fichas : (prev.fichas || []),
+        entities: Array.isArray(m.entities) ? m.entities : (prev.entities || []),
+        notes: typeof m.notes === 'string' ? m.notes : (prev.notes || ''),
+        currentTurn: m.currentTurn ?? prev.currentTurn ?? 0,
+        round: m.round ?? prev.round ?? 1,
+        turnoId: m.turnoId ?? prev.turnoId ?? null,
+        registro: Array.isArray(m.registro) ? m.registro : (prev.registro || []),
+        diario: Array.isArray(m.diario) ? m.diario : (prev.diario || [])
+      }, prev, m));
+    };
+
+    if (driveSession) {
+      if (Array.isArray(driveSession.mesas)) driveSession.mesas.forEach(adicionarMesa);
+      if (driveSession.mesa && driveSession.mesa.id) {
+        adicionarMesa(Object.assign({}, driveSession.mesa, {
+          fichas: driveSession.fichas,
+          entities: driveSession.entities,
+          notes: driveSession.notes,
+          currentTurn: driveSession.currentTurn,
+          round: driveSession.round,
+          turnoId: driveSession.turnoId,
+          registro: driveSession.registro,
+          diario: driveSession.diario
+        }));
+      }
+    }
+    if (cloudIndex && Array.isArray(cloudIndex.mesas)) {
+      cloudIndex.mesas.forEach(adicionarMesa);
+    }
+    mesasDescobertas.forEach(adicionarMesa);
+
+    const mesas = Array.from(mapaMesas.values());
+    if (mesas.length === 0) return null;
+
+    // Define qual mesa deve ficar ativa (a mais recentemente salva entre Drive e Cloud)
+    let activeId = (driveSession && driveSession.mesa && driveSession.mesa.id) || '';
+    if (cloudIndex && cloudIndex.activeMesaId) {
+      const cloudMaisNovo = !driveSession || !driveSession.savedAt || (cloudIndex.savedAt && cloudIndex.savedAt >= driveSession.savedAt);
+      if (cloudMaisNovo || !activeId) activeId = cloudIndex.activeMesaId;
+    }
+    const mesaAtivaObj = mapaMesas.get(activeId) || mesas[0];
+
+    return Object.assign({}, driveSession || {}, {
+      mesa: { id: mesaAtivaObj.id, nome: mesaAtivaObj.nome },
+      mesas,
+      fichas: mesaAtivaObj.fichas || (driveSession && driveSession.fichas) || [],
+      entities: mesaAtivaObj.entities || (driveSession && driveSession.entities) || [],
+      notes: mesaAtivaObj.notes ?? (driveSession && driveSession.notes) ?? '',
+      currentTurn: mesaAtivaObj.currentTurn ?? 0,
+      round: mesaAtivaObj.round ?? 1,
+      turnoId: mesaAtivaObj.turnoId ?? null,
+      registro: mesaAtivaObj.registro || [],
+      diario: mesaAtivaObj.diario || [],
+      savedAt: (driveSession && driveSession.savedAt) || (cloudIndex && cloudIndex.savedAt) || null
+    });
   }
 
   function openClientIdModal() {
@@ -1329,6 +1547,7 @@
     ensureFolder,
     extractMesasFromCharacter,
     saveSheetToDrive,
+    republishSheetToMesas,
     unlinkSheetFromMesa,
     shareSheetWithMaster,
     listMySheets,
