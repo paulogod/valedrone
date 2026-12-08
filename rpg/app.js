@@ -111,6 +111,8 @@ state.fichas = carregarFichas();
 function resumirFicha(dados, opcoesDrive = {}) {
   const r = dados.resumo || {};
   const nivelBruto = (+dados.level1 || 1) + (dados.class2 && dados.class2 !== 'none' ? (+dados.level2 || 0) : 0);
+  const nivelFinal = dados.level1 ? nivelBruto : (r.nivel ?? nivelBruto);
+  const nivelTextoFinal = (r.nivelTexto && r.nivel === nivelFinal) ? r.nivelTexto : String(nivelFinal);
   const pvMax = r.pvMax ?? null;
   const pvAtual = dados.currentHp !== undefined && dados.currentHp !== null ? +dados.currentHp : (r.pvAtual ?? pvMax);
   const pvTemp = dados.tempHp !== undefined && dados.tempHp !== null ? +dados.tempHp : (r.pvTemp ?? 0);
@@ -122,8 +124,8 @@ function resumirFicha(dados, opcoesDrive = {}) {
     classe: r.classe || dados.class1 || '',
     subclasse: r.subclasse || '',
     especie: r.especie || dados.species || '',
-    nivel: r.nivel ?? nivelBruto,
-    nivelTexto: r.nivelTexto || String(r.nivel ?? nivelBruto),
+    nivel: nivelFinal,
+    nivelTexto: nivelTextoFinal,
     pvMax,
     pvAtual,
     pvTemp,
@@ -703,11 +705,12 @@ function atualizarPainelMesaOnline() {
   }
   if (pill) {
     const qtdOnline = (state.fichas || []).filter(f => f.driveFileId).length;
+    const codCurto = state.mesa && state.mesa.id ? state.mesa.id.slice(-6) : '';
     if (logado) {
-      pill.textContent = `🟢 Drive conectado (${user && user.email ? user.email : 'ativo'}) · ${qtdOnline} ficha(s) online nesta mesa`;
+      pill.textContent = `🟢 Drive conectado (${user && user.email ? user.email : 'ativo'}) · ${qtdOnline} ficha(s) online · Cód: ${codCurto}`;
       pill.classList.add('ativo');
     } else {
-      pill.textContent = '⚪ Faça login com Gmail para sincronizar as fichas do Drive';
+      pill.textContent = `⚪ Faça login com Gmail para sincronizar as fichas do Drive · Cód: ${codCurto}`;
       pill.classList.remove('ativo');
     }
   }

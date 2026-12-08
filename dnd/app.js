@@ -13623,7 +13623,12 @@ function agendarSalvarFichaNoDrive(charObj, imediato = false, esperaMs = null) {
       if (res && res.id) {
         atualizarMetadadosDriveLocal(charObj.id, res);
         if (imediato) {
-          showToast(`☁️ Ficha "${charObj.name || "sem nome"}" salva no Google Drive!`);
+          if (res.nuvemFalhou) {
+            const est = window.VDGoogleDrive.estadoNuvem ? window.VDGoogleDrive.estadoNuvem() : {};
+            showToast(`⚠️ Salvo no Drive, mas a nuvem da mesa falhou (${est.ultimoErro || "tentando novamente"}).`);
+          } else {
+            showToast(`☁️ Ficha "${charObj.name || "sem nome"}" salva no Google Drive!`);
+          }
           renderSavedCharsList();
           atualizarBannerMesaDnd();
         }
@@ -13707,8 +13712,13 @@ async function vincularFichaEspecificaAMesa(fichaAlvo, mesaAlvo, opcoes = {}) {
     atualizarBannerMesaDnd();
     renderSavedCharsList();
     if (!opcoes.silencioso) {
-      const totalMesas = obterMesasDaFicha(fichaAlvo).length;
-      showToast(`🎲 "${fichaAlvo.name || "Sem nome"}" vinculada à ${mesa.nomeMesa}! (${totalMesas} mesa(s) conectada(s))`);
+      if (res && res.nuvemFalhou) {
+        const est = window.VDGoogleDrive.estadoNuvem ? window.VDGoogleDrive.estadoNuvem() : {};
+        showToast(`⚠️ Ficha salva no Drive, mas o envio à mesa falhou (${est.ultimoErro || "tente novamente em 1 min"}).`);
+      } else {
+        const totalMesas = obterMesasDaFicha(fichaAlvo).length;
+        showToast(`🎲 "${fichaAlvo.name || "Sem nome"}" vinculada à ${mesa.nomeMesa} (Cód: ${String(mesa.mesaId || "").slice(-6)})! (${totalMesas} mesa(s))`);
+      }
     }
     return true;
   } catch (err) {

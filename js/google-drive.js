@@ -162,15 +162,25 @@
   }
 
   /**
-   * Remove textos automáticos da ficha que o recalculateCharacter() reconstrói sozinho,
-   * deixando o pacote compactado abaixo de 2KB para sincronização instantânea entre dispositivos.
+   * Remove textos automáticos e imagens em Base64 da ficha que o recalculateCharacter()
+   * reconstrói sozinho, mantendo o pacote compactado abaixo de 3.8KB (limite inline do ntfy.sh).
    */
   function compactCharacterForCloud(charObj) {
     const copy = JSON.parse(JSON.stringify(charObj));
+    delete copy.portrait;
+    delete copy.avatar;
+    delete copy.image;
+    if (copy.bio && typeof copy.bio === 'object') {
+      delete copy.bio.portrait;
+      delete copy.bio.avatar;
+      delete copy.bio.image;
+      delete copy.bio.appearanceImg;
+    }
     if (Array.isArray(copy.hpLog) && copy.hpLog.length > 10) {
       copy.hpLog = copy.hpLog.slice(-10);
     }
     if (copy.sheet && typeof copy.sheet === 'object') {
+      delete copy.sheet.portrait;
       if (!copy.sheet.classFeaturesEdited) delete copy.sheet.classFeatures;
       if (!copy.sheet.speciesTraitsEdited) delete copy.sheet.speciesTraits;
       if (!copy.sheet.featsEdited) delete copy.sheet.feats;
@@ -179,6 +189,29 @@
       }
     }
     return copy;
+  }
+
+  /**
+   * Versão enxuta de emergência caso a ficha tenha muitos textos longos/notas e
+   * passe do limite inline de 4KB do relay de nuvem (ntfy.sh).
+   */
+  function compactCharacterUltra(charObj) {
+    const base = compactCharacterForCloud(charObj);
+    delete base.hpLog;
+    delete base.bio;
+    if (base.sheet && typeof base.sheet === 'object') {
+      delete base.sheet.backstory;
+      delete base.sheet.notes;
+      delete base.sheet.classFeatures;
+      delete base.sheet.speciesTraits;
+      delete base.sheet.feats;
+      delete base.sheet.spellRows;
+      delete base.sheet.equipment;
+    }
+    if (typeof base.inventory === 'string' && base.inventory.length > 400) {
+      base.inventory = base.inventory.slice(0, 400);
+    }
+    return base;
   }
 
   /**
@@ -255,7 +288,16 @@
   }
 
   async function publishCloudTopic(topic, envelope) {
-    const packed = await compressJson(envelope);
+    let packed = await compressJson(envelope);
+    // O ntfy.sh converte mensagens > 4096 bytes em anexo (que pode falhar por CORS/expiração).
+    // Se passar de 3800 bytes e for envelope de ficha, reduz para a versão enxuta.
+    if (packed.length > 3800 && envelope && envelope.data && typeof envelope.data === 'object') {
+      const leanEnvelope = Object.assign({}, envelope, {
+        data: compactCharacterUltra(envelope.data)
+      });
+      const leanPacked = await compressJson(leanEnvelope);
+      if (leanPacked.length < packed.length) packed = leanPacked;
+    }
     await relayFetch(`${CLOUD_RELAY_BASE}/${encodeURIComponent(topic)}`, {
       method: 'POST',
       body: packed
