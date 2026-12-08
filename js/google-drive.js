@@ -834,7 +834,12 @@
             'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,appProperties',
             { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body }
           );
-          if (res.ok) finalMeta = await res.json();
+          if (res.ok) {
+            finalMeta = await res.json();
+            if (finalMeta && finalMeta.id && todasMesas.length > 0) {
+              shareSheetWithMaster(finalMeta.id).catch(() => {});
+            }
+          }
         }
       } catch (err) {
         console.warn('Aviso ao gravar no Google Drive OAuth:', err);
@@ -1113,46 +1118,64 @@
     return Array.from(resultsMap.values());
   }
 
-  async function getFileMeta(fileId) {
+  async function getFileMeta(fileId, options = {}) {
     if (!fileId) throw new Error('fileId ausente.');
     const charId = String(fileId).replace(/^cloud_/, '');
-    try {
-      const charTopic = 'vd_chr_' + (await sha256Short(charId));
-      const items = await pollCloudTopic(charTopic);
-      if (items.length > 0) {
-        const last = items[items.length - 1];
-        const env = last.envelope;
-        // Este canal só traz o que o Mestre mudou. Versões antigas do /rpg
-        // mandavam a ficha inteira ("master_update"): dela vale só a vida,
-        // e ela não entra no cache como se fosse a ficha.
-        const pacote = env && (env.patch || extrairPacoteDoMestre(env.data));
-        if (pacote) {
-          return {
-            id: fileId,
-            modifiedTime: env.modifiedTime || last.time,
-            trashed: false,
-            appProperties: { vdType: 'ficha_dnd55', vdCharId: charId, vdBy: 'mestre' },
-            patch: pacote
-          };
+    if (!options.skipPatch) {
+      try {
+        const charTopic = 'vd_chr_' + (await sha256Short(charId));
+        const items = await pollCloudTopic(charTopic);
+        if (items.length > 0) {
+          const last = items[items.length - 1];
+          const env = last.envelope;
+          // Este canal só traz o que o Mestre mudou. Versões antigas do /rpg
+          // mandavam a ficha inteira ("master_update"): dela vale só a vida,
+          // e ela não entra no cache como se fosse a ficha.
+          const pacote = env && (env.patch || extrairPacoteDoMestre(env.data));
+          if (pacote) {
+            return {
+              id: fileId,
+              modifiedTime: env.modifiedTime || last.time,
+              trashed: false,
+              appProperties: { vdType: 'ficha_dnd55', vdCharId: charId, vdBy: 'mestre' },
+              patch: pacote
+            };
+          }
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
+
+    if (hasDriveToken() && !String(fileId).startsWith('cloud_')) {
+      try {
+        const res = await driveFetch(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,modifiedTime,appProperties,trashed,owners(displayName,emailAddress)`
+        );
+        if (res.ok) return res.json();
+      } catch (e) {}
+    }
 
     if (_cloudFilesCache.has(fileId)) {
       return _cloudFilesCache.get(fileId).meta;
     }
 
-    if (hasDriveToken() && !String(fileId).startsWith('cloud_')) {
-      const res = await driveFetch(
-        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,modifiedTime,appProperties,trashed,owners(displayName,emailAddress)`
-      );
-      if (res.ok) return res.json();
-    }
-
     return { id: fileId, modifiedTime: null, trashed: false };
   }
 
-  async function getFileJson(fileId) {
+  async function getFileJson(fileId, options = {}) {
+    if (options.forceDrive && hasDriveToken() && !String(fileId).startsWith('cloud_')) {
+      try {
+        const [metaRes, mediaRes] = await Promise.all([
+          driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,modifiedTime,appProperties,trashed,owners(displayName,emailAddress)`),
+          driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`)
+        ]);
+        if (metaRes.ok && mediaRes.ok) {
+          const meta = await metaRes.json();
+          const data = await mediaRes.json();
+          _cloudFilesCache.set(fileId, { meta, data });
+          return { meta, data };
+        }
+      } catch (e) {}
+    }
     if (_cloudFilesCache.has(fileId)) {
       const cached = _cloudFilesCache.get(fileId);
       if (hasDriveToken() && !String(fileId).startsWith('cloud_')) {

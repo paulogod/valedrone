@@ -833,13 +833,18 @@ async function sincronizarMesaComDrive(silencioso = false) {
     const mapaPorFileId = new Map();
     arquivosMesa.forEach(arq => mapaPorFileId.set(arq.id, arq));
 
-    // Inclui também fichas que já foram vinculadas por ID direto
+    // Confere diretamente no Google Drive todas as fichas já presentes na mesa
+    // (evita ficar preso em cópia antiga do relay quando o jogador subiu de nível no Drive)
     for (const f of state.fichas) {
-      if (f.driveFileId && !mapaPorFileId.has(f.driveFileId)) {
+      if (f.driveFileId) {
         try {
-          const meta = await window.VDGoogleDrive.getFileMeta(f.driveFileId);
-          // `patch` é o próprio envio de vida do Mestre, não uma ficha nova
-          if (meta && !meta.trashed && !meta.patch) mapaPorFileId.set(meta.id, meta);
+          const meta = await window.VDGoogleDrive.getFileMeta(f.driveFileId, { skipPatch: true });
+          if (meta && !meta.trashed && !meta.patch) {
+            const anterior = mapaPorFileId.get(meta.id);
+            if (!anterior || !anterior.modifiedTime || (meta.modifiedTime && meta.modifiedTime >= anterior.modifiedTime)) {
+              mapaPorFileId.set(meta.id, meta);
+            }
+          }
         } catch (e) { /* arquivo removido ou inacessível */ }
       }
     }
@@ -855,18 +860,26 @@ async function sincronizarMesaComDrive(silencioso = false) {
       if (_enviosMestrePendentes.has(fileId)) continue; // não sobrescreve envio em trânsito
 
       const cidProp = meta.appProperties && meta.appProperties.vdCharId ? String(meta.appProperties.vdCharId) : '';
-      const idxExistente = state.fichas.findIndex(f =>
+      let idxExistente = state.fichas.findIndex(f =>
         f.driveFileId === fileId || (cidProp && f.id === cidProp)
       );
-      const existente = idxExistente >= 0 ? state.fichas[idxExistente] : null;
+      let existente = idxExistente >= 0 ? state.fichas[idxExistente] : null;
 
-      if (existente && existente.driveModifiedTime && meta.modifiedTime && existente.driveModifiedTime === meta.modifiedTime) {
+      if (silencioso && existente && existente.driveModifiedTime && meta.modifiedTime && existente.driveModifiedTime === meta.modifiedTime) {
         continue; // sem mudanças desde a última leitura
       }
 
       try {
-        const { data } = await window.VDGoogleDrive.getFileJson(fileId);
+        const { data, meta: metaReal } = await window.VDGoogleDrive.getFileJson(fileId, { forceDrive: !silencioso });
         if (!data || !data.class1) continue;
+        const mtimeFinal = (metaReal && metaReal.modifiedTime) || meta.modifiedTime;
+
+        // Se existia uma ficha offline (carregada de JSON) com o mesmo nome, vincula nela em vez de duplicar
+        if (idxExistente < 0 && data.name && data.name.trim()) {
+          const nomeNorm = data.name.trim().toLowerCase();
+          idxExistente = state.fichas.findIndex(f => !f.driveFileId && (f.nome || '').trim().toLowerCase() === nomeNorm);
+          existente = idxExistente >= 0 ? state.fichas[idxExistente] : null;
+        }
 
         // Confirma que a ficha realmente está vinculada a ESTA mesa
         const cidReal = String(data.id || cidProp || '');
@@ -887,7 +900,7 @@ async function sincronizarMesaComDrive(silencioso = false) {
         const donoEmail = (meta.owners && meta.owners[0] && meta.owners[0].emailAddress) || data.driveOwnerEmail || '';
         const resumida = resumirFicha(data, {
           driveFileId: fileId,
-          driveModifiedTime: meta.modifiedTime,
+          driveModifiedTime: mtimeFinal,
           driveOwnerEmail: donoEmail
         });
 
