@@ -13981,15 +13981,11 @@ async function sincronizarFichasJogadorComDrive(silencioso = false) {
           if (data && data.class1) {
             data.driveFileId = arq.id;
             data.driveModifiedTime = arq.modifiedTime;
-            // Preserva vínculos de mesas locais e remotos
-            const mesasUnidas = new Map();
-            if (local) obterMesasDaFicha(local).forEach(m => mesasUnidas.set(m.mesaId, m));
-            obterMesasDaFicha(data).forEach(m => {
-              mesasUnidas.set(m.mesaId, m);
-              registrarMesaConhecidaDnd(m, false);
-            });
-            data.mesasVinculadas = Array.from(mesasUnidas.values());
-            data.mesaVinculada = data.mesasVinculadas.length > 0 ? data.mesasVinculadas[data.mesasVinculadas.length - 1] : null;
+            // Usa os vínculos de mesa da versão remota mais nova (não ressuscita vínculos já removidos)
+            const mesasRemotas = obterMesasDaFicha(data);
+            mesasRemotas.forEach(m => registrarMesaConhecidaDnd(m, false));
+            data.mesasVinculadas = mesasRemotas;
+            data.mesaVinculada = mesasRemotas.length > 0 ? mesasRemotas[mesasRemotas.length - 1] : null;
 
             if (idx >= 0) savedList[idx] = data;
             else savedList.push(data);
@@ -14014,8 +14010,6 @@ async function sincronizarFichasJogadorComDrive(silencioso = false) {
     // 2. Envia fichas salvas localmente que ainda não estão no Google Drive (ou que só tinham ID temporário),
     //    e as que estão mais novas aqui do que na nuvem (corrige a cópia antiga de lá)
     const temTokenOAuth = window.VDGoogleDrive.hasDriveToken && window.VDGoogleDrive.hasDriveToken();
-    const agoraMs = Date.now();
-    const SEIS_HORAS_MS = 6 * 3600 * 1000;
     for (let i = 0; i < savedList.length; i++) {
       const c = savedList[i];
       const precisaSubir = !c.driveFileId || reenviar.has(c.id) || (temTokenOAuth && String(c.driveFileId).startsWith("cloud_"));
@@ -14026,32 +14020,20 @@ async function sincronizarFichasJogadorComDrive(silencioso = false) {
           if (res && res.id) {
             c.driveFileId = res.id;
             c.driveModifiedTime = res.modifiedTime;
-            if (mesasDaFicha.length > 0 && !res.nuvemFalhou) {
-              c._ultimoEnvioMesaEm = new Date().toISOString();
-            }
             if (character && character.id === c.id) {
               character.driveFileId = res.id;
               character.driveModifiedTime = res.modifiedTime;
-              if (c._ultimoEnvioMesaEm) character._ultimoEnvioMesaEm = c._ultimoEnvioMesaEm;
             }
             enviadas++;
           }
         } catch (e) {
           console.warn("Erro ao enviar ficha local para o Drive:", e);
         }
-      } else if (mesasDaFicha.length > 0 && temConteudo(c) && window.VDGoogleDrive.republishSheetToMesas) {
-        // O relay de nuvem guarda mensagens por ~12h: ao abrir o /dnd em um novo dia
-        // ou clicar em Sincronizar, renova a ficha na mesa para o Mestre receber.
-        const ultimoEnvioMs = c._ultimoEnvioMesaEm ? Date.parse(c._ultimoEnvioMesaEm) : 0;
-        if (!silencioso || !ultimoEnvioMs || (agoraMs - ultimoEnvioMs) > SEIS_HORAS_MS) {
-          try {
-            const okMesa = await window.VDGoogleDrive.republishSheetToMesas(c, "jogador");
-            if (okMesa) {
-              c._ultimoEnvioMesaEm = new Date().toISOString();
-              if (character && character.id === c.id) character._ultimoEnvioMesaEm = c._ultimoEnvioMesaEm;
-            }
-          } catch (e) {}
-        }
+      } else if (!silencioso && character && character.id === c.id && mesasDaFicha.length > 0 && temConteudo(c) && window.VDGoogleDrive.republishSheetToMesas) {
+        // Quando o jogador clica manualmente em Sincronizar, renova apenas a ficha aberta na mesa
+        try {
+          await window.VDGoogleDrive.republishSheetToMesas(c, "jogador");
+        } catch (e) {}
       }
     }
 

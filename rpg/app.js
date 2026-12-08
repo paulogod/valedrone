@@ -308,13 +308,53 @@ function fichaParaCombate(i) {
   else state.entities.push(ent);
 }
 
+function registrarDesvinculoLocalDnd(charId, mesaId) {
+  if (!charId || !mesaId) return;
+  try {
+    const savedList = JSON.parse(localStorage.getItem('dnd55_saved_characters') || '[]');
+    let mudou = false;
+    savedList.forEach(c => {
+      if (c && c.id === charId) {
+        if (Array.isArray(c.mesasVinculadas)) {
+          const antes = c.mesasVinculadas.length;
+          c.mesasVinculadas = c.mesasVinculadas.filter(m => m && m.mesaId !== mesaId);
+          if (c.mesasVinculadas.length !== antes) mudou = true;
+        }
+        if (c.mesaVinculada && c.mesaVinculada.mesaId === mesaId) {
+          c.mesaVinculada = (Array.isArray(c.mesasVinculadas) && c.mesasVinculadas.length)
+            ? c.mesasVinculadas[c.mesasVinculadas.length - 1]
+            : null;
+          mudou = true;
+        }
+      }
+    });
+    if (mudou) localStorage.setItem('dnd55_saved_characters', JSON.stringify(savedList));
+  } catch (e) {}
+}
+
+function marcarFichaDesvinculadaNaMesa(charId) {
+  if (!charId || !state.mesa) return;
+  if (!state.mesa.desvinculadas || typeof state.mesa.desvinculadas !== 'object') {
+    state.mesa.desvinculadas = {};
+  }
+  state.mesa.desvinculadas[String(charId)] = new Date().toISOString();
+}
+
+function limparDesvinculoNaMesa(charId) {
+  if (!charId || !state.mesa || !state.mesa.desvinculadas) return;
+  delete state.mesa.desvinculadas[String(charId)];
+}
+
 function fichaRemover(i) {
   const f = state.fichas[i];
   if (!f || !confirm(`Remover a ficha de "${f.nome || '(sem nome)'}" desta mesa?`)) return;
   state.fichas.splice(i, 1);
+  marcarFichaDesvinculadaNaMesa(f.id);
+  registrarDesvinculoLocalDnd(f.id, state.mesa.id);
+  salvarConfigMesa();
   salvarFichas(); renderFichas(); atualizarPainelMesaOnline();
   if (window.VDGoogleDrive && typeof window.VDGoogleDrive.unlinkSheetFromMesa === 'function') {
-    window.VDGoogleDrive.unlinkSheetFromMesa(f.json || { id: f.id }, state.mesa.id).catch(() => {});
+    window.VDGoogleDrive.unlinkSheetFromMesa(f.json || { id: f.id }, state.mesa.id, { byMaster: true }).catch(() => {});
   }
 }
 
@@ -330,10 +370,15 @@ document.getElementById('fichasLimparBtn').addEventListener('click', () => {
   if (!state.fichas.length || !confirm('Remover todas as fichas carregadas desta mesa?')) return;
   const antigas = state.fichas.slice();
   state.fichas = [];
+  antigas.forEach(f => {
+    marcarFichaDesvinculadaNaMesa(f.id);
+    registrarDesvinculoLocalDnd(f.id, state.mesa.id);
+  });
+  salvarConfigMesa();
   salvarFichas(); renderFichas(); atualizarPainelMesaOnline();
   if (window.VDGoogleDrive && typeof window.VDGoogleDrive.unlinkSheetFromMesa === 'function') {
     antigas.forEach(f => {
-      window.VDGoogleDrive.unlinkSheetFromMesa(f.json || { id: f.id }, state.mesa.id).catch(() => {});
+      window.VDGoogleDrive.unlinkSheetFromMesa(f.json || { id: f.id }, state.mesa.id, { byMaster: true }).catch(() => {});
     });
   }
 });
@@ -522,6 +567,7 @@ function salvarEstadoNaMesaAtual() {
   const snapshot = {
     id: state.mesa.id,
     nome: state.mesa.nome || 'Mesa ValeDrone RPG',
+    desvinculadas: (state.mesa && state.mesa.desvinculadas && typeof state.mesa.desvinculadas === 'object') ? state.mesa.desvinculadas : {},
     fichas: state.fichas || [],
     entities: state.entities || [],
     notes: state.notes || '',
@@ -541,7 +587,11 @@ function trocarMesaAtivaRpg(novoId) {
   salvarEstadoNaMesaAtual();
   const alvo = (state.mesas || []).find(m => m.id === novoId);
   if (!alvo) return;
-  state.mesa = { id: alvo.id, nome: alvo.nome || 'Mesa ValeDrone RPG' };
+  state.mesa = {
+    id: alvo.id,
+    nome: alvo.nome || 'Mesa ValeDrone RPG',
+    desvinculadas: (alvo.desvinculadas && typeof alvo.desvinculadas === 'object') ? alvo.desvinculadas : {}
+  };
   state.fichas = Array.isArray(alvo.fichas) ? alvo.fichas : [];
   state.entities = Array.isArray(alvo.entities) ? alvo.entities : [];
   state.notes = alvo.notes || '';
@@ -797,11 +847,16 @@ async function sincronizarMesaComDrive(silencioso = false) {
     let novas = 0;
     let atualizadas = 0;
 
+    const desvinculadasMesa = (state.mesa && state.mesa.desvinculadas && typeof state.mesa.desvinculadas === 'object')
+      ? state.mesa.desvinculadas
+      : {};
+
     for (const [fileId, meta] of mapaPorFileId.entries()) {
       if (_enviosMestrePendentes.has(fileId)) continue; // não sobrescreve envio em trânsito
 
+      const cidProp = meta.appProperties && meta.appProperties.vdCharId ? String(meta.appProperties.vdCharId) : '';
       const idxExistente = state.fichas.findIndex(f =>
-        f.driveFileId === fileId || (meta.appProperties && meta.appProperties.vdCharId && f.id === meta.appProperties.vdCharId)
+        f.driveFileId === fileId || (cidProp && f.id === cidProp)
       );
       const existente = idxExistente >= 0 ? state.fichas[idxExistente] : null;
 
@@ -812,6 +867,23 @@ async function sincronizarMesaComDrive(silencioso = false) {
       try {
         const { data } = await window.VDGoogleDrive.getFileJson(fileId);
         if (!data || !data.class1) continue;
+
+        // Confirma que a ficha realmente está vinculada a ESTA mesa
+        const cidReal = String(data.id || cidProp || '');
+        const mesasDaFicha = (window.VDGoogleDrive.extractMesasFromCharacter)
+          ? window.VDGoogleDrive.extractMesasFromCharacter(data)
+          : [];
+        const vinculoEstaMesa = mesasDaFicha.find(m => m.mesaId === state.mesa.id);
+        if (!existente && !vinculoEstaMesa) continue;
+
+        // Se o Mestre removeu esta ficha da mesa, só volta se o jogador vinculou novamente DEPOIS da remoção
+        const removidaEm = cidReal && desvinculadasMesa[cidReal];
+        if (!existente && removidaEm) {
+          const vinculadaEm = (vinculoEstaMesa && vinculoEstaMesa.vinculadaEm) || '';
+          if (!vinculadaEm || vinculadaEm <= removidaEm) continue;
+          limparDesvinculoNaMesa(cidReal);
+        }
+
         const donoEmail = (meta.owners && meta.owners[0] && meta.owners[0].emailAddress) || data.driveOwnerEmail || '';
         const resumida = resumirFicha(data, {
           driveFileId: fileId,
@@ -891,6 +963,7 @@ async function vincularFichaPorFileId(rawInput) {
 }
 
 async function incluirFichaDadosNaMesaAtual(dados, metaOpcoes = {}) {
+  if (dados && dados.id) limparDesvinculoNaMesa(dados.id);
   const user = window.VDGoogleDrive && window.VDGoogleDrive.getUser();
   const mestreEmail = (user && user.email) || '';
   const donoEmail = (metaOpcoes.owners && metaOpcoes.owners[0] && metaOpcoes.owners[0].emailAddress) || dados.driveOwnerEmail || mestreEmail;
@@ -1156,6 +1229,7 @@ async function restaurarSessaoMestreDoDrive(silencioso = true) {
       state.mesas = mesasRemotas.map(m => ({
         id: m.id,
         nome: m.nome || 'Mesa ValeDrone RPG',
+        desvinculadas: (m.desvinculadas && typeof m.desvinculadas === 'object') ? m.desvinculadas : {},
         fichas: Array.isArray(m.fichas) ? m.fichas : [],
         entities: Array.isArray(m.entities) ? m.entities : [],
         notes: typeof m.notes === 'string' ? m.notes : '',
@@ -1169,7 +1243,11 @@ async function restaurarSessaoMestreDoDrive(silencioso = true) {
         ? remota.mesa.id
         : state.mesas[0].id;
       const alvo = state.mesas.find(m => m.id === alvoId) || state.mesas[0];
-      state.mesa = { id: alvo.id, nome: alvo.nome };
+      state.mesa = {
+        id: alvo.id,
+        nome: alvo.nome,
+        desvinculadas: (alvo.desvinculadas && typeof alvo.desvinculadas === 'object') ? alvo.desvinculadas : {}
+      };
       state.fichas = Array.isArray(alvo.fichas) ? alvo.fichas : [];
       state.entities = Array.isArray(alvo.entities) ? alvo.entities : [];
       state.notes = alvo.notes || '';

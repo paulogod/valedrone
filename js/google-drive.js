@@ -917,17 +917,24 @@
   /**
    * Remove o vínculo de uma ficha com uma mesa específica sem afetar outras mesas às quais ela pertença.
    */
-  async function unlinkSheetFromMesa(characterObj, mesaId) {
+  async function unlinkSheetFromMesa(characterObj, mesaId, options = {}) {
     if (!mesaId) return;
     const cleanMesaId = String(mesaId).trim();
     const charId = characterObj && characterObj.id ? String(characterObj.id) : '';
-    // Ficha sendo excluída: só avisa a mesa, sem regravar a ficha na conta.
-    if (characterObj && !characterObj._excluindo) {
+    const byMaster = !!(options && options.byMaster);
+    const user = getUser();
+    const userEmail = ((user && user.email) || '').toLowerCase().trim();
+    const donoAnterior = String((characterObj && characterObj.driveOwnerEmail) || '').toLowerCase().trim();
+    const souDono = !donoAnterior || donoAnterior === userEmail;
+
+    // Ficha sendo excluída ou removida pelo Mestre sem ser dono dela:
+    // só avisa a mesa (mesa_unlink), sem gravar cópia da ficha na conta do Mestre.
+    if (characterObj && !characterObj._excluindo && (!byMaster || souDono)) {
       const restantes = extractMesasFromCharacter(characterObj).filter(m => m.mesaId !== cleanMesaId);
       characterObj.mesasVinculadas = restantes;
       characterObj.mesaVinculada = restantes.length > 0 ? restantes[restantes.length - 1] : null;
       try {
-        await saveSheetToDrive(characterObj, { updatedBy: 'jogador' });
+        await saveSheetToDrive(characterObj, { updatedBy: byMaster ? 'mestre' : 'jogador' });
       } catch (e) {}
     }
     if (charId) {
