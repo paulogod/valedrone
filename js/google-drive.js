@@ -17,6 +17,32 @@
   const DRIVE_FOLDER_NAME = 'ValeDrone RPG - Fichas D&D 5.5';
   const SCOPES = 'https://www.googleapis.com/auth/drive.file openid email profile';
   const CLOUD_RELAY_BASE = 'https://ntfy.sh';
+  // Chave secreta da conta (gerada no 1º login com Google e guardada no Drive):
+  // dá nome aos canais da conta no relay, que antes vinham só do e-mail.
+  const ACCOUNT_KEY_PREFIX = 'vd_conta_chave_';
+  const LOGIN_HINT_KEY = 'vd_google_login_hint';
+  const TOKEN_MARGEM_MS = 45000;
+
+  // O antigo "entrar só com e-mail" (mode 'cloud') não confirmava a conta:
+  // quem digitasse o e-mail de outra pessoa via as fichas dela. Esse login
+  // deixa de valer; o e-mail fica só como sugestão para o login com Google.
+  (function migrarLoginSoComEmail() {
+    try {
+      const raw = localStorage.getItem(AUTH_STORAGE_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw);
+      if (p && p.mode === 'cloud') {
+        if (p.user && p.user.email) localStorage.setItem(LOGIN_HINT_KEY, String(p.user.email));
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+      }
+    } catch (e) { /* ignore */ }
+  })();
+
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
+      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+    ));
+  }
 
   const authBroadcast = typeof BroadcastChannel !== 'undefined'
     ? new BroadcastChannel('vd_google_auth_channel')
@@ -52,6 +78,7 @@
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!parsed || !parsed.user || !parsed.user.email) return null;
+      if (parsed.mode === 'cloud') return null;
       return parsed;
     } catch (e) {
       return null;
@@ -59,19 +86,49 @@
   }
 
   function isTokenValid(auth) {
-    if (!auth) return false;
-    if (auth.mode === 'cloud' && auth.user && auth.user.email) return true;
+    if (!auth || auth.mode === 'cloud') return false;
     if (!auth.accessToken || !auth.expiresAt) return false;
-    return Date.now() < (auth.expiresAt - 45000);
+    return Date.now() < (auth.expiresAt - TOKEN_MARGEM_MS);
   }
 
   function hasDriveToken() {
-    const auth = getAuthState();
-    return !!(auth && auth.mode !== 'cloud' && auth.accessToken && auth.expiresAt && Date.now() < (auth.expiresAt - 45000));
+    return isTokenValid(getAuthState());
   }
 
+  /**
+   * Conta Google confirmada neste aparelho. Continua valendo depois que o
+   * token de 1 h vence: as fichas seguem sincronizando pelo relay (com a
+   * chave da conta já guardada) e o Drive pede só "Reconectar".
+   */
   function isLoggedIn() {
-    return isTokenValid(getAuthState());
+    return !!getAuthState();
+  }
+
+  /** Conta conhecida, mas o acesso ao Drive venceu: falta um clique em Reconectar */
+  function precisaReconectar() {
+    return isLoggedIn() && !hasDriveToken();
+  }
+
+  // Avisa a página quando o token vence, para trocar o botão por "Reconectar"
+  let _timerTokenVence = null;
+  function agendarAvisoTokenVencido() {
+    clearTimeout(_timerTokenVence);
+    const auth = getAuthState();
+    if (!isTokenValid(auth)) return;
+    const ms = auth.expiresAt - TOKEN_MARGEM_MS - Date.now() + 1000;
+    _timerTokenVence = setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('vd-google-token-vencido'));
+    }, Math.min(ms, 2147483000));
+  }
+
+  /** O Google recusou o token (401) antes da hora: trata como vencido */
+  function marcarTokenVencido() {
+    const auth = getAuthState();
+    if (!auth || !auth.expiresAt) return;
+    auth.expiresAt = 0;
+    try { localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(auth)); } catch (e) {}
+    clearTimeout(_timerTokenVence);
+    window.dispatchEvent(new CustomEvent('vd-google-token-vencido'));
   }
 
   function getUser() {
@@ -84,12 +141,25 @@
       if (auth) localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(auth));
       else localStorage.removeItem(AUTH_STORAGE_KEY);
     } catch (e) { /* ignore */ }
+    agendarAvisoTokenVencido();
     window.dispatchEvent(new CustomEvent('vd-google-auth-changed', { detail: auth }));
   }
 
+  agendarAvisoTokenVencido();
+
   window.addEventListener('storage', (ev) => {
     if (ev.key === AUTH_STORAGE_KEY) {
-      window.dispatchEvent(new CustomEvent('vd-google-auth-changed', { detail: getAuthState() }));
+      agendarAvisoTokenVencido();
+      // Outra aba só marcou o token como vencido (mesma conta): basta trocar o botão
+      let antes = null;
+      try { antes = ev.oldValue ? JSON.parse(ev.oldValue) : null; } catch (e) {}
+      const agora = getAuthState();
+      const mesmaConta = antes && agora && antes.user && antes.user.email === agora.user.email;
+      if (mesmaConta && !isTokenValid(agora) && antes.accessToken === agora.accessToken) {
+        window.dispatchEvent(new CustomEvent('vd-google-token-vencido'));
+        return;
+      }
+      window.dispatchEvent(new CustomEvent('vd-google-auth-changed', { detail: agora }));
     }
   });
 
@@ -382,6 +452,94 @@
     };
   }
 
+  // ==================== CHAVE SECRETA DA CONTA ====================
+  //
+  // Os canais da conta no relay (fichas: vd_usr_, mesas do Mestre: vd_mestre_)
+  // usam uma chave aleatória guardada num arquivo da pasta do Drive. Só quem
+  // entrou com o Google chega a ela; antes bastava saber o e-mail.
+
+  const _chaveConferida = new Set();
+  let _chavePromise = null;
+
+  function chaveNoAparelho(email) {
+    try { return localStorage.getItem(ACCOUNT_KEY_PREFIX + email) || ''; } catch (e) { return ''; }
+  }
+
+  function gerarChave() {
+    const b = new Uint8Array(16);
+    window.crypto.getRandomValues(b);
+    return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  /** A chave mais antiga do Drive (se dois aparelhos criarem juntos, vale a primeira) */
+  async function lerChaveDoDrive() {
+    const q = "appProperties has { key='vdType' and value='conta_chave' } and trashed = false";
+    const res = await driveFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id)&orderBy=createdTime&pageSize=1`);
+    if (!res.ok) throw new Error('Não foi possível procurar a chave da conta (' + res.status + ').');
+    const d = await res.json();
+    const f = d.files && d.files[0];
+    if (!f) return '';
+    const media = await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}?alt=media`);
+    if (!media.ok) throw new Error('Não foi possível ler a chave da conta (' + media.status + ').');
+    const j = await media.json();
+    return j && /^[a-f0-9]{32}$/.test(j.chave) ? j.chave : '';
+  }
+
+  async function criarChaveNoDrive() {
+    const folderId = await ensureFolder();
+    const boundary = '-------vd_chave_' + Date.now().toString(36);
+    const body = buildMultipartBody(
+      {
+        name: 'ValeDrone - chave da conta (nao apague).json',
+        mimeType: 'application/json',
+        parents: [folderId],
+        appProperties: { vdType: 'conta_chave' }
+      },
+      { chave: gerarChave(), criadaEm: new Date().toISOString() },
+      boundary
+    );
+    const res = await driveFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+      method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body
+    });
+    if (!res.ok) throw new Error('Não foi possível criar a chave da conta (' + res.status + ').');
+    return lerChaveDoDrive();
+  }
+
+  /**
+   * Chave da conta logada: a do aparelho, conferida no Drive uma vez por
+   * página enquanto houver token. Sem token e sem chave guardada → ''
+   * (os canais da conta ficam parados até o próximo login com Google).
+   */
+  async function chaveDaConta() {
+    const user = getUser();
+    const email = user && user.email;
+    if (!email) return '';
+    const local = chaveNoAparelho(email);
+    if (!hasDriveToken() || _chaveConferida.has(email)) return local;
+    if (!_chavePromise) {
+      _chavePromise = (async () => {
+        try {
+          const chave = (await lerChaveDoDrive()) || (await criarChaveNoDrive());
+          if (chave) {
+            try { localStorage.setItem(ACCOUNT_KEY_PREFIX + email, chave); } catch (e) {}
+            _chaveConferida.add(email);
+            return chave;
+          }
+        } catch (e) {
+          console.warn('Aviso ao obter a chave da conta:', e);
+        }
+        return local;
+      })().finally(() => { _chavePromise = null; });
+    }
+    return _chavePromise;
+  }
+
+  /** Nome do canal da conta (ex.: 'vd_usr_' + chave), ou '' se não há chave */
+  async function canalDaConta(prefixo) {
+    const chave = await chaveDaConta();
+    return chave ? prefixo + chave : '';
+  }
+
   async function assinarFicha(charId, aoReceber) {
     if (!charId) return () => {};
     return assinarCanal('vd_chr_' + (await sha256Short(String(charId))), aoReceber);
@@ -427,6 +585,9 @@
       console.warn('Aviso ao ler perfil Google:', err);
     }
     const newState = { mode: 'oauth', accessToken, expiresAt, user };
+    if (user.email) {
+      try { localStorage.setItem(LOGIN_HINT_KEY, user.email); } catch (e) {}
+    }
     saveAuthState(newState);
     return newState;
   }
@@ -476,7 +637,11 @@
   function startGoogleOAuthPopup(options = {}) {
     const clientId = getClientId();
     const prevAuth = getAuthState();
-    const hintEmail = (options.loginHint || (prevAuth && prevAuth.user && prevAuth.user.email)) || '';
+    let hintSalvo = '';
+    try { hintSalvo = localStorage.getItem(LOGIN_HINT_KEY) || ''; } catch (e) {}
+    const hintEmail = (options.loginHint || (prevAuth && prevAuth.user && prevAuth.user.email) || hintSalvo) || '';
+    // Reconectar a mesma conta não precisa escolher conta de novo: costuma ser um clique
+    const prompt = options.reconectar ? '' : (options.prompt || 'select_account');
     const redirectUri = getRedirectUri();
 
     const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
@@ -485,7 +650,7 @@
     authUrl.searchParams.set('response_type', 'token');
     authUrl.searchParams.set('scope', SCOPES);
     authUrl.searchParams.set('include_granted_scopes', 'true');
-    authUrl.searchParams.set('prompt', 'select_account');
+    if (prompt) authUrl.searchParams.set('prompt', prompt);
     if (hintEmail) authUrl.searchParams.set('login_hint', hintEmail);
 
     const w = 520;
@@ -573,87 +738,63 @@
   }
 
   async function login(options = {}) {
-    if (options && options.silent && isLoggedIn()) {
+    if (options && options.silent && hasDriveToken()) {
       return getAuthState();
     }
+    // Conta já conhecida com o token vencido: reconecta a mesma conta.
+    // Para trocar de conta, a pessoa sai primeiro.
+    const opts = precisaReconectar() ? Object.assign({}, options, { reconectar: true }) : options;
     try {
-      return await startGoogleOAuthPopup(options);
+      return await startGoogleOAuthPopup(opts);
     } catch (oauthErr) {
       if (oauthErr && /fechada/i.test(oauthErr.message)) {
         throw oauthErr;
       }
-      return openFallbackLoginModal(options, oauthErr);
+      return abrirModalErroLogin(opts, oauthErr);
     }
   }
 
-  function openFallbackLoginModal(options = {}, oauthErr = null) {
+  function reconectar() {
+    return login({ reconectar: true });
+  }
+
+  /**
+   * O login com Google falhou: mostra o motivo e um botão para tentar de novo
+   * (o clique permite abrir a janela do Google). Não há mais login só com e-mail.
+   */
+  function abrirModalErroLogin(options = {}, oauthErr = null) {
     return new Promise((resolve, reject) => {
       let overlay = document.getElementById('vdLoginModal');
       if (overlay) overlay.remove();
-
-      const prev = getAuthState();
-      const savedEmail = (prev && prev.user && prev.user.email) || '';
-      const savedName = (prev && prev.user && prev.user.name) || '';
 
       overlay = document.createElement('div');
       overlay.id = 'vdLoginModal';
       overlay.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.85);backdrop-filter:blur(5px);display:flex;align-items:center;justify-content:center;z-index:99999;padding:1rem;font-family:Inter,Outfit,sans-serif;';
 
+      // Mensagem de erro pode vir do endereço da página (#error=...): sempre escapada
+      const motivo = oauthErr && oauthErr.message ? escHtml(oauthErr.message) : '';
       overlay.innerHTML = `
         <div style="background:#111827;border:1px solid #4c1d95;border-radius:16px;max-width:460px;width:100%;padding:1.5rem;color:#f8fafc;box-shadow:0 20px 50px rgba(0,0,0,0.7);">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;">
             <h3 style="margin:0;font-size:1.15rem;color:#f3e8ff;display:flex;align-items:center;gap:0.5rem;">
-              🎲 Conectar Conta Gmail (Google Drive)
+              🎲 Entrar com Google
             </h3>
-            <button type="button" id="vdLgClose" style="background:none;border:none;color:#94a3b8;font-size:1.3rem;cursor:pointer;">✕</button>
+            <button type="button" id="vdLgClose" aria-label="Fechar" style="background:none;border:none;color:#94a3b8;font-size:1.3rem;cursor:pointer;">✕</button>
           </div>
-          ${oauthErr ? `<p style="font-size:0.8rem;color:#fca5a5;margin:0 0 0.75rem;">Aviso OAuth: ${oauthErr.message}</p>` : ''}
-          <button type="button" id="vdLgOAuthBtn" style="width:100%;padding:0.7rem 1rem;border-radius:8px;border:none;background:linear-gradient(135deg,#2563eb,#7c3aed);color:#fff;font-weight:700;cursor:pointer;font-size:0.9rem;display:flex;align-items:center;justify-content:center;gap:0.5rem;margin-bottom:0.9rem;">
-            🔑 Entrar com Google (Salvar no Google Drive)
+          <p style="font-size:0.85rem;color:#cbd5e1;margin:0 0 0.75rem;">Não foi possível concluir o login com o Google.</p>
+          <p id="vdLgErro" style="font-size:0.8rem;color:#fca5a5;margin:0 0 0.9rem;"${motivo ? '' : ' hidden'}>${motivo}</p>
+          <button type="button" id="vdLgOAuthBtn" style="width:100%;padding:0.7rem 1rem;border-radius:8px;border:none;background:linear-gradient(135deg,#2563eb,#7c3aed);color:#fff;font-weight:700;cursor:pointer;font-size:0.9rem;display:flex;align-items:center;justify-content:center;gap:0.5rem;">
+            🔑 Tentar de novo
           </button>
-          <form id="vdLgFastForm" style="background:#1e293b;border:1px solid #334155;border-radius:12px;padding:1rem;">
-            <div style="margin-bottom:0.65rem;">
-              <label style="display:block;font-size:0.76rem;color:#94a3b8;font-weight:600;text-transform:uppercase;margin-bottom:0.25rem;">Ou entrar rápido com seu E-mail</label>
-              <input type="email" id="vdLgEmail" value="${savedEmail.replace(/"/g, '&quot;')}" placeholder="exemplo@gmail.com" required
-                style="width:100%;box-sizing:border-box;padding:0.6rem 0.75rem;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:0.9rem;">
-            </div>
-            <div style="margin-bottom:0.85rem;">
-              <label style="display:block;font-size:0.76rem;color:#94a3b8;font-weight:600;text-transform:uppercase;margin-bottom:0.25rem;">Seu Nome</label>
-              <input type="text" id="vdLgName" value="${savedName.replace(/"/g, '&quot;')}" placeholder="Ex: Paulo Godoy"
-                style="width:100%;box-sizing:border-box;padding:0.6rem 0.75rem;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:0.9rem;">
-            </div>
-            <button type="submit" style="width:100%;padding:0.55rem 1rem;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#cbd5e1;font-weight:600;cursor:pointer;font-size:0.84rem;">
-              ⚡ Continuar só com E-mail
-            </button>
-          </form>
+          <p style="font-size:0.75rem;color:#94a3b8;margin:0.75rem 0 0;">Suas fichas continuam salvas neste aparelho enquanto isso.</p>
         </div>
       `;
 
       document.body.appendChild(overlay);
-      const emailIn = overlay.querySelector('#vdLgEmail');
-      const nameIn = overlay.querySelector('#vdLgName');
 
-      const close = (err) => {
+      overlay.querySelector('#vdLgClose').onclick = () => {
         overlay.remove();
-        if (err) reject(err);
-      };
-
-      overlay.querySelector('#vdLgClose').onclick = () => close(new Error('Login cancelado.'));
-
-      overlay.querySelector('#vdLgFastForm').onsubmit = (e) => {
-        e.preventDefault();
-        const email = emailIn.value.trim().toLowerCase();
-        if (!email || !email.includes('@')) return;
-        const name = nameIn.value.trim() || email.split('@')[0];
-        const newState = {
-          mode: 'cloud',
-          accessToken: 'cloud_' + Date.now(),
-          expiresAt: Date.now() + 365 * 24 * 3600 * 1000,
-          user: { email, name, picture: '' }
-        };
-        overlay.remove();
-        saveAuthState(newState);
-        resolve(newState);
+        reject(new Error('Login cancelado.'));
       };
 
       overlay.querySelector('#vdLgOAuthBtn').onclick = async () => {
@@ -662,13 +803,21 @@
           overlay.remove();
           resolve(st);
         } catch (err) {
-          alert('Erro ao autenticar no Google: ' + err.message);
+          const p = overlay.querySelector('#vdLgErro');
+          p.textContent = err && err.message ? err.message : 'Erro ao autenticar no Google.';
+          p.hidden = false;
         }
       };
     });
   }
 
   function logout() {
+    const user = getUser();
+    if (user && user.email) {
+      try { localStorage.removeItem(ACCOUNT_KEY_PREFIX + user.email); } catch (e) {}
+      _chaveConferida.delete(user.email);
+    }
+    clearTimeout(_timerTokenVence);
     saveAuthState(null);
   }
 
@@ -679,7 +828,7 @@
       const refreshed = await login(options);
       return refreshed.accessToken;
     }
-    throw new Error('Faça login com seu Gmail primeiro.');
+    throw new Error(isLoggedIn() ? 'Reconecte sua conta Google.' : 'Faça login com sua conta Google primeiro.');
   }
 
   async function driveFetch(url, options = {}) {
@@ -688,7 +837,9 @@
     const headers = Object.assign({}, options.headers || {}, {
       Authorization: `Bearer ${auth.accessToken}`
     });
-    return fetch(url, Object.assign({}, options, { headers }));
+    const res = await fetch(url, Object.assign({}, options, { headers }));
+    if (res.status === 401) marcarTokenVencido();
+    return res;
   }
 
   // ==================== OPERAÇÕES GOOGLE DRIVE + NUVEM ====================
@@ -905,9 +1056,10 @@
     });
 
     // 2. Publica também no canal de nuvem da conta Gmail (garante sincronia entre PC e celular mesmo se um deles estiver só no modo rápido)
-    if (ownerEmail && gravarNaConta) {
+    // Só no canal da conta logada, e só se a ficha é dela
+    const userTopic = (gravarNaConta && souDono) ? await canalDaConta('vd_usr_') : '';
+    if (userTopic) {
       try {
-        const userTopic = 'vd_usr_' + (await sha256Short(ownerEmail));
         await publishCloudTopic(userTopic, {
           t: 'sheet_save',
           updatedBy: quemSalvou,
@@ -1040,9 +1192,9 @@
     }
 
     // 2. Busca também no canal de nuvem da conta Gmail (sincroniza entre dispositivos)
-    if (user && user.email) {
+    const userTopic = await canalDaConta('vd_usr_');
+    if (user && user.email && userTopic) {
       try {
-        const userTopic = 'vd_usr_' + (await sha256Short(user.email));
         const items = await pollCloudTopic(userTopic);
         items.forEach(({ time, envelope }) => {
           if (!envelope || !envelope.charId) return;
@@ -1356,9 +1508,9 @@
     _cloudFilesCache.delete(fileId);
     const user = getUser();
     const cid = charId || String(fileId).replace(/^cloud_/, '');
-    if (user && user.email && cid) {
+    const userTopic = cid ? await canalDaConta('vd_usr_') : '';
+    if (userTopic) {
       try {
-        const userTopic = 'vd_usr_' + (await sha256Short(user.email));
         await publishCloudTopic(userTopic, {
           t: 'sheet_delete',
           charId: cid,
@@ -1442,8 +1594,8 @@
       }
       const activeMesaId = (payload.mesa && payload.mesa.id) || (mesasResumo[0] && mesasResumo[0].id) || '';
       const assinatura = JSON.stringify({ activeMesaId, mesasResumo });
-      if (mesasResumo.length > 0 && assinatura !== _ultimoHashMesasMestre) {
-        const masterTopic = 'vd_mestre_' + (await sha256Short(user.email));
+      const masterTopic = await canalDaConta('vd_mestre_');
+      if (masterTopic && mesasResumo.length > 0 && assinatura !== _ultimoHashMesasMestre) {
         await publishCloudTopic(masterTopic, {
           t: 'master_mesas',
           savedAt: nowIso,
@@ -1494,8 +1646,8 @@
 
     // 2. Lê índice de mesas do Mestre no canal de nuvem da conta
     try {
-      const masterTopic = 'vd_mestre_' + (await sha256Short(user.email));
-      const items = await pollCloudTopic(masterTopic);
+      const masterTopic = await canalDaConta('vd_mestre_');
+      const items = masterTopic ? await pollCloudTopic(masterTopic) : [];
       for (let i = items.length - 1; i >= 0; i--) {
         const env = items[i] && items[i].envelope;
         if (env && env.t === 'master_mesas' && Array.isArray(env.mesas) && env.mesas.length > 0) {
@@ -1614,6 +1766,8 @@
     isLoggedIn,
     getUser,
     login,
+    reconectar,
+    precisaReconectar,
     logout,
     ensureValidToken,
     ensureFolder,

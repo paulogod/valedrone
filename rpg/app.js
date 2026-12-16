@@ -694,7 +694,12 @@ function atualizarPainelMesaOnline() {
   const logado = window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn();
   const user = window.VDGoogleDrive && window.VDGoogleDrive.getUser();
 
-  if (loginBtn) loginBtn.hidden = !!logado;
+  const reconectar = logado && window.VDGoogleDrive.precisaReconectar && window.VDGoogleDrive.precisaReconectar();
+
+  if (loginBtn) {
+    loginBtn.hidden = !!logado && !reconectar;
+    loginBtn.textContent = reconectar ? '🔑 Reconectar Google Drive' : '🔑 Entrar com Gmail (Google Drive)';
+  }
   if (chip) chip.hidden = !logado;
   if (logado && user) {
     if (userName) userName.textContent = user.name || user.email;
@@ -706,7 +711,10 @@ function atualizarPainelMesaOnline() {
   if (pill) {
     const qtdOnline = (state.fichas || []).filter(f => f.driveFileId).length;
     const codCurto = state.mesa && state.mesa.id ? state.mesa.id.slice(-6) : '';
-    if (logado) {
+    if (reconectar) {
+      pill.textContent = `🟡 Acesso ao Drive venceu (${user && user.email ? user.email : 'conta'}) · clique em Reconectar · Cód: ${codCurto}`;
+      pill.classList.remove('ativo');
+    } else if (logado) {
       pill.textContent = `🟢 Drive conectado (${user && user.email ? user.email : 'ativo'}) · ${qtdOnline} ficha(s) online · Cód: ${codCurto}`;
       pill.classList.add('ativo');
     } else {
@@ -1357,6 +1365,8 @@ async function restaurarSessaoMestreDoDrive(silencioso = true) {
       await sincronizarMesaComDrive(silencioso);
     }
   };
+
+  window.addEventListener('vd-google-token-vencido', () => atualizarPainelMesaOnline());
 
   window.addEventListener('vd-google-auth-changed', () => {
     const logado = window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn();

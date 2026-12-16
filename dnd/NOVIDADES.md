@@ -2,6 +2,27 @@
 
 No site, este texto abre pelo botão **Novidades** no topo do criador (`novidades.js`).
 
+## Atualização de 16/12/2026 — Login mais seguro com o Google
+
+### 🛡️ Sua conta protegida
+- O login só com e-mail foi removido, porque não confirmava de quem era a conta.
+  Agora o acesso é sempre por "Entrar com Google".
+- A sincronização da conta passou a usar uma chave secreta, guardada no seu
+  Google Drive no arquivo "ValeDrone - chave da conta (nao apague).json". Não
+  apague esse arquivo.
+
+### 🔌 Botão "Reconectar"
+- O acesso ao Google Drive vence depois de cerca de 1 hora. Agora você continua
+  na sua conta e o botão passa a mostrar "Reconectar", no criador de fichas e
+  no RPG Master.
+- Se o login com o Google falhar, aparece o motivo e um botão para tentar de novo.
+
+### ℹ️ Importante
+- Todos (jogadores e Mestre) precisam recarregar a página e entrar com o Google
+  uma vez em cada aparelho para a conta voltar a sincronizar.
+- Se você usava só o e-mail, as fichas salvas neste aparelho continuam nele.
+  Entre com o Google para guardá-las no seu Drive.
+
 ## Atualização de 04/12/2026 — Sincronização da mesa corrigida
 
 ### 🔄 Fichas sempre na versão certa

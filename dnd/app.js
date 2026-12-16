@@ -13462,8 +13462,14 @@ function atualizarBotoesGoogleDnd() {
   const logado = window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn();
   const user = window.VDGoogleDrive && window.VDGoogleDrive.getUser();
 
+  const reconectar = logado && window.VDGoogleDrive.precisaReconectar && window.VDGoogleDrive.precisaReconectar();
+
   if (btnHeader && lblHeader) {
-    if (logado && user) {
+    if (logado && user && reconectar) {
+      btnHeader.classList.remove("is-logged");
+      lblHeader.textContent = "⚠️ Reconectar";
+      btnHeader.title = `O acesso ao Google Drive de ${user.email} venceu. Clique para reconectar.`;
+    } else if (logado && user) {
       btnHeader.classList.add("is-logged");
       const nomeCurto = (user.name || user.email || "Drive").split(" ")[0];
       lblHeader.textContent = `☁️ ${nomeCurto}`;
@@ -13488,11 +13494,20 @@ function atualizarBarraDriveModal() {
   const logado = window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn();
   const user = window.VDGoogleDrive && window.VDGoogleDrive.getUser();
 
-  if (btnLogin) btnLogin.hidden = !!logado;
-  if (btnSync) btnSync.hidden = !logado;
+  const reconectar = logado && window.VDGoogleDrive.precisaReconectar && window.VDGoogleDrive.precisaReconectar();
+
+  if (btnLogin) {
+    btnLogin.hidden = !!logado && !reconectar;
+    btnLogin.innerHTML = reconectar
+      ? '<i class="fa-brands fa-google"></i> Reconectar Google'
+      : '<i class="fa-brands fa-google"></i> Conectar Gmail';
+  }
+  if (btnSync) btnSync.hidden = !logado || reconectar;
   if (btnLogout) btnLogout.hidden = !logado;
   if (statusEl) {
-    if (logado && user) {
+    if (logado && user && reconectar) {
+      statusEl.innerHTML = `<i class="fa-brands fa-google-drive" style="color:#f59e0b;"></i> <span>O acesso ao Google Drive de <strong>${escHtml(user.email || user.name)}</strong> venceu. Clique em <strong>Reconectar Google</strong> para voltar a salvar no Drive.</span>`;
+    } else if (logado && user) {
       statusEl.innerHTML = `<i class="fa-brands fa-google-drive" style="color:#22c55e;"></i> <span>Conectado como <strong>${escHtml(user.email || user.name)}</strong> — suas fichas salvas ficam online na pasta <em>ValeDrone RPG</em> do seu Google Drive.</span>`;
     } else {
       statusEl.innerHTML = `<i class="fa-brands fa-google-drive"></i> <span>Faça login com o Gmail para salvar suas fichas online no seu Google Drive.</span>`;
@@ -14160,6 +14175,8 @@ async function verificarAtualizacaoDoMestreNoDrive() {
   lerConviteDaMesaNaUrl();
   atualizarBotoesGoogleDnd();
 
+  window.addEventListener("vd-google-token-vencido", () => atualizarBotoesGoogleDnd());
+
   window.addEventListener("vd-google-auth-changed", () => {
     atualizarBotoesGoogleDnd();
     if (window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn()) {
@@ -14198,7 +14215,15 @@ async function verificarAtualizacaoDoMestreNoDrive() {
   const btnAuth = document.getElementById("btnGoogleAuthDnd");
   if (btnAuth) {
     btnAuth.addEventListener("click", async () => {
-      if (window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn()) {
+      if (window.VDGoogleDrive && window.VDGoogleDrive.precisaReconectar && window.VDGoogleDrive.precisaReconectar()) {
+        try {
+          await window.VDGoogleDrive.reconectar();
+          atualizarBotoesGoogleDnd();
+          await sincronizarFichasJogadorComDrive(false);
+        } catch (err) {
+          showToast(err.message || "Não foi possível reconectar ao Google.");
+        }
+      } else if (window.VDGoogleDrive && window.VDGoogleDrive.isLoggedIn()) {
         renderSavedCharsList();
         document.getElementById("manageCharsModal").classList.add("active");
         sincronizarFichasJogadorComDrive(false);
